@@ -1,7 +1,6 @@
 use anstream::println;
 use clap::Parser;
 use color_eyre::Result;
-use futures_util::TryFutureExt;
 use indicatif::ProgressBar;
 use inquire::MultiSelect;
 use secrecy::SecretString;
@@ -44,10 +43,7 @@ impl Cleanup {
         pb.enable_steady_tick(SPINNER_TICK_RATE);
 
         // Get all fork branches with an associated pull request to the upstream repository
-        let (pr_branch_map, repository_id) = github
-            .get_username()
-            .and_then(|username| github.get_branches(username, merge_state))
-            .await?;
+        let (pr_branch_map, repository_id) = github.get_branches(merge_state).await?;
 
         pb.finish_and_clear();
 

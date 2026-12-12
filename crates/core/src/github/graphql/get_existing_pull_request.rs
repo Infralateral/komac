@@ -2,7 +2,7 @@ use cynic::{GraphQlResponse, QueryBuilder};
 use winget_types::{PackageIdentifier, PackageVersion};
 
 use super::{
-    super::{GitHubError, client::GitHub, upstream},
+    super::{GitHubError, client::GitHub},
     github_schema as schema,
     types::PullRequest,
 };
@@ -75,7 +75,7 @@ impl GitHub {
         };
         let query = format!(
             "repo:{} is:pull-request in:title {identifier} {version}{author_filter}",
-            upstream()
+            self.repository
         );
 
         let response = self.search_pull_requests(&query).await?;

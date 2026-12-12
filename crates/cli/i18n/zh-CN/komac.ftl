@@ -268,7 +268,6 @@ arg-submit-skip-prompt = 跳过提交软件包的确认提示
 arg-submit-submit-all = 提交文件夹中的所有软件包
 arg-sync-branch = 要同步的分支。不指定时，复刻的默认分支会与上游的默认分支同步。指定时，该分支会与上游的同名分支同步
 arg-sync-fork = 要同步的复刻（如果不是 `<you>/<upstream name>`），例如重命名过的复刻或组织拥有的复刻
-arg-sync-fork-owner = 复刻的所有者（如果不是已认证的用户）。指定 --fork 时将忽略此选项
 arg-token = 具有 `public_repo` 范围的 GitHub 个人访问令牌
 arg-token-remove-skip-prompt = 跳过删除令牌的确认提示
 arg-token-update-token = 要存储的新令牌

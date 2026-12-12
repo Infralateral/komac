@@ -3,13 +3,13 @@ use std::{collections::BTreeSet, io, path::Path};
 use tokio::fs::{self, DirEntry};
 use winget_types::{PackageIdentifier, PackageVersion};
 
-use super::{GitHubError, client::GitHubFile, github_ref, utils::PackagePath};
+use super::{GitHubError, client::GitHubFile, utils::PackagePath};
 
 // Colons are forbidden in Git refs, so this cannot shadow a branch or tag.
 const LOCAL_REF: &str = ":local:";
 
-pub(super) fn local_manifests_enabled() -> bool {
-    github_ref() == LOCAL_REF
+pub(super) fn local_manifests_enabled(reference: &str) -> bool {
+    reference == LOCAL_REF
 }
 
 fn read_error(path: &Path, source: io::Error) -> GitHubError {
@@ -159,7 +159,7 @@ mod tests {
     use winget_types::{InstallerManifest, LocaleManifest, ManifestTypeWithLocale};
 
     use super::*;
-    use crate::github::client::GitHub;
+    use crate::github::{client::GitHub, github_ref};
 
     fn write_manifests(root: &Path, identifier: &str, version: &str, font: bool) -> Result<()> {
         let path = root.join(
@@ -218,21 +218,25 @@ mod tests {
             }
             return Ok(());
         }
-        if github_ref() != LOCAL_REF {
-            assert!(!local_manifests_enabled());
+        let reference = github_ref().to_owned();
+        if reference != LOCAL_REF {
+            assert!(!local_manifests_enabled(&reference));
             return Ok(());
         }
-        assert!(local_manifests_enabled());
+        assert!(local_manifests_enabled(&reference));
         // Any accidental network request must fail, rather than querying GitHub.
-        let github = GitHub(
-            ClientBuilder::new(
+        let github = GitHub {
+            http: ClientBuilder::new(
                 Client::builder()
                     .proxy(Proxy::all("http://127.0.0.1:9")?)
                     .timeout(Duration::from_secs(1))
                     .build()?,
             )
             .build(),
-        );
+            repository: crate::github::Repository::default(),
+            reference,
+            fork_repository: None,
+        };
         let identifier = "Example.App".parse()?;
         let (versions, font) = github.get_versions(&identifier, None).await?;
         assert!(!font);
@@ -270,6 +274,7 @@ mod tests {
             let upstream = RepositoryData {
                 id: cynic::Id::new("example"),
                 owner: "example".to_owned(),
+                name: "packages".to_owned(),
                 default_branch_name: "main".to_owned(),
                 default_branch_oid: "example".into(),
             };

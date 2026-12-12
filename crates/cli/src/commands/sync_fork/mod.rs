@@ -37,11 +37,8 @@ use crate::{
 #[command(about = fl!("command-sync"))]
 #[clap(visible_aliases = ["sync-fork", "merge-upstream"])]
 pub struct SyncFork {
-    #[arg(long, value_name = "OWNER/NAME", help = fl!("arg-sync-fork"))]
+    #[arg(long, env = "KOMAC_FORK_REPOSITORY", value_name = "OWNER/NAME", help = fl!("arg-sync-fork"))]
     fork: Option<Repository>,
-
-    #[arg(long, env = "KOMAC_FORK_OWNER", value_name = "OWNER", help = fl!("arg-sync-fork-owner"))]
-    fork_owner: Option<String>,
 
     #[arg(long, help = fl!("arg-sync-branch"))]
     branch: Option<String>,
@@ -57,7 +54,7 @@ impl SyncFork {
 
         let request = SyncRequest {
             upstream,
-            fork: explicit_fork(self.fork, self.fork_owner, upstream),
+            fork: self.fork,
             branch: self.branch.as_deref(),
         };
 
@@ -73,16 +70,6 @@ impl SyncFork {
 
         Ok(())
     }
-}
-
-/// Returns the fork named on the command line: `--fork` as given, or `--fork-owner` with
-/// upstream's name. `None` means the fork belongs to the authenticated user.
-fn explicit_fork(
-    fork: Option<Repository>,
-    fork_owner: Option<String>,
-    upstream: &Repository,
-) -> Option<Repository> {
-    fork.or_else(|| Some(Repository::new(fork_owner?, upstream.name().to_owned())))
 }
 
 /// Turns a sync error into a report, with a suggestion that names the command-line options that
@@ -182,7 +169,7 @@ fn render(report: &SyncReport) {
 mod tests {
     use clap::Parser;
 
-    use super::{SyncError, SyncFork, cli_hint, explicit_fork};
+    use super::{SyncError, SyncFork, cli_hint};
     use crate::github::Repository;
 
     fn upstream() -> Repository {
@@ -207,31 +194,6 @@ mod tests {
         let error = SyncError::UpstreamNotFound(upstream());
 
         assert_eq!(cli_hint(&error), None);
-    }
-
-    #[test]
-    fn explicit_fork_prefers_fork_over_owner() {
-        assert_eq!(
-            explicit_fork(
-                Some(Repository::new("octocat", "renamed-pkgs")),
-                Some("contoso".to_owned()),
-                &upstream(),
-            ),
-            Some(Repository::new("octocat", "renamed-pkgs"))
-        );
-    }
-
-    #[test]
-    fn explicit_fork_from_owner_uses_upstream_name() {
-        assert_eq!(
-            explicit_fork(None, Some("contoso".to_owned()), &upstream()),
-            Some(Repository::new("contoso", "winget-pkgs"))
-        );
-    }
-
-    #[test]
-    fn explicit_fork_is_none_without_flags() {
-        assert_eq!(explicit_fork(None, None, &upstream()), None);
     }
 
     #[test]

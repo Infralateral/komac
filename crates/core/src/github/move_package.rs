@@ -23,7 +23,6 @@ use super::{
         types::PullRequest,
     },
     local::{files, local_manifests_enabled},
-    upstream,
     utils::{PackagePath, branch_name},
 };
 use crate::{github::utils::pull_request::convert_to_crlf, manifests::to_yaml_string};
@@ -44,7 +43,7 @@ impl PackageMove {
     ) -> Result<(Option<PullRequest>, Option<PullRequest>), GitHubError> {
         let query = format!(
             "repo:{} is:pull-request is:open in:title {old_identifier} {version} {new_identifier}",
-            upstream()
+            github.repository
         );
         let response = github.search_pull_requests(&query).await?;
         let data = match (response.data, response.errors) {
@@ -212,7 +211,7 @@ async fn directory(
     upstream: &RepositoryData,
     path: &PackagePath,
 ) -> Result<Option<Vec<TreeEntry>>, GitHubError> {
-    if local_manifests_enabled() {
+    if local_manifests_enabled(&github.reference) {
         return match files(path.as_str()).await {
             Ok(files) => Ok(Some(
                 files
@@ -236,8 +235,8 @@ async fn directory(
     let response = github
         .run_graphql_with_retry(&GetDirectoryContentWithText::build(
             GetDirectoryContentVariables::new(
-                &crate::github::upstream().owner(),
-                &crate::github::upstream().name(),
+                &github.repository.owner(),
+                &github.repository.name(),
                 &expression,
             ),
         ))

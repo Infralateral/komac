@@ -15,7 +15,7 @@ impl GitHub {
     ///
     /// `path` is relative to the API root, e.g. `repos/microsoft/winget-pkgs`.
     pub(super) fn rest(&self, method: Method, path: &str) -> RequestBuilder {
-        self.0
+        self.http
             .request(method, format!("{REST_API_URL}/{path}"))
             .header(ACCEPT, GITHUB_JSON_MIME)
             .header(X_GITHUB_API_VERSION, REST_API_VERSION)

@@ -32,7 +32,7 @@ use super::{
 };
 use crate::{
     github::{
-        github_ref,
+        Repository, github_ref,
         graphql::{
             create_commit::{FileAddition, FileDeletion},
             create_ref::{CreateRef, CreateRefVariables, Ref as CreateBranchRef},
@@ -101,8 +101,12 @@ impl From<(bool, bool)> for MergeState {
 }
 
 #[derive(Clone)]
-#[repr(transparent)]
-pub struct GitHub(pub(super) ClientWithMiddleware);
+pub struct GitHub {
+    pub(super) http: ClientWithMiddleware,
+    pub(super) repository: Repository,
+    pub(super) reference: String,
+    pub(super) fork_repository: Option<Repository>,
+}
 
 #[bon]
 impl GitHub {
@@ -118,11 +122,35 @@ impl GitHub {
     /// This is useful for public, read-only endpoints where a token merely
     /// raises the rate limit.
     pub fn with_optional_token(token: Option<&SecretString>) -> Result<Self, GitHubError> {
-        Ok(Self(client(
+        Self::configured(
+            token,
+            upstream().clone(),
+            github_ref().to_owned(),
+            std::env::var("KOMAC_FORK_REPOSITORY")
+                .ok()
+                .map(|value| value.parse())
+                .transpose()?,
+        )
+    }
+
+    /// Build a client with explicit settings, independent of CLI configuration.
+    pub fn configured(
+        token: Option<&SecretString>,
+        repository: Repository,
+        reference: String,
+        fork_repository: Option<Repository>,
+    ) -> Result<Self, GitHubError> {
+        let http = client(
             Client::builder()
                 .default_headers(default_headers(token))
                 .build()?,
-        )))
+        );
+        Ok(Self {
+            http,
+            repository,
+            reference,
+            fork_repository,
+        })
     }
 
     pub async fn get_manifests(
@@ -134,8 +162,8 @@ impl GitHub {
         let full_package_path = PackagePath::new(identifier, Some(latest_version), None, font);
         let content = self
             .get_directory_content_with_text(
-                upstream().owner(),
-                upstream().name(),
+                self.repository.owner(),
+                self.repository.name(),
                 &full_package_path,
             )
             .await?
@@ -200,7 +228,7 @@ impl GitHub {
         repo: &str,
         path: &PackagePath,
     ) -> Result<impl Iterator<Item = GitHubFile>, GitHubError> {
-        if local_manifests_enabled() {
+        if local_manifests_enabled(&self.reference) {
             return Ok(files(path.as_str()).await?.into_iter());
         }
 
@@ -209,7 +237,7 @@ impl GitHub {
                 GetDirectoryContentVariables::new(
                     &owner,
                     &repo,
-                    &format!("{}:{path}", github_ref()),
+                    &format!("{}:{path}", self.reference),
                 ),
             ))
             .await?;
@@ -240,22 +268,30 @@ impl GitHub {
     ) -> Result<T, GitHubError> {
         let path = PackagePath::new(identifier, Some(version), Some(&manifest_type), font);
         let content = self
-            .get_file_content(upstream().owner(), upstream().name(), &path)
+            .get_file_content(self.repository.owner(), self.repository.name(), &path)
             .await?;
         let manifest = serde_saphyr::from_str::<T>(&content)?;
         Ok(manifest)
     }
 
-    #[builder(finish_fn = send)]
-    pub async fn get_winget_pkgs(
-        &self,
-        #[builder(into)] owner: Option<Cow<'_, str>>,
-    ) -> Result<RepositoryData, GitHubError> {
-        self.get_repository_info(
-            owner.as_deref().unwrap_or(upstream().owner()),
-            upstream().name(),
-        )
-        .await
+    pub async fn get_upstream(&self) -> Result<RepositoryData, GitHubError> {
+        self.get_repository_info(self.repository.owner(), self.repository.name())
+            .await
+    }
+
+    async fn fork_repository(&self) -> Result<Repository, GitHubError> {
+        if let Some(fork) = &self.fork_repository {
+            return Ok(fork.clone());
+        }
+        Ok(Repository::new(
+            self.get_username().await?,
+            self.repository.name().to_owned(),
+        ))
+    }
+
+    pub async fn get_fork(&self) -> Result<RepositoryData, GitHubError> {
+        let fork = self.fork_repository().await?;
+        self.get_repository_info(fork.owner(), fork.name()).await
     }
 
     async fn get_repository_info(
@@ -296,6 +332,7 @@ impl GitHub {
         Ok(RepositoryData {
             id: repository.id,
             owner: repository.owner.login,
+            name: name.to_owned(),
             default_branch_name: default_branch.name,
             default_branch_oid: commits.oid,
         })
@@ -323,12 +360,11 @@ impl GitHub {
         })
     }
 
-    pub async fn get_branches<T: AsRef<str>>(
+    pub async fn get_branches(
         &self,
-        user: T,
         merge_state: MergeState,
     ) -> Result<(IndexMap<PullRequest, String>, Id), GitHubError> {
-        let user = user.as_ref();
+        let fork = self.fork_repository().await?;
 
         let mut pr_branch_map = IndexMap::new();
         let mut cursor = None;
@@ -336,8 +372,8 @@ impl GitHub {
         loop {
             let GraphQlResponse { data, errors } = self
                 .run_graphql_with_retry(&GetBranches::build(GetBranchesVariables {
-                    owner: user,
-                    name: upstream().name(),
+                    owner: fork.owner(),
+                    name: fork.name(),
                     cursor: cursor.as_deref(),
                 }))
                 .await?;
@@ -373,7 +409,8 @@ impl GitHub {
                         _ => !pull_request.state.is_open(),
                     })
                     .find(|pull_request| {
-                        upstream().matches_full_name(&pull_request.repository.name_with_owner)
+                        self.repository
+                            .matches_full_name(&pull_request.repository.name_with_owner)
                     })
                 {
                     pr_branch_map.insert(pull_request, branch.name);
@@ -545,6 +582,7 @@ impl GitHub {
         let deletions = self
             .get_directory_content()
             .owner(&fork.owner)
+            .repo(&fork.name)
             .branch_name(&branch_name)
             .path(&PackagePath::new(identifier, Some(version), None, font))
             .call()
@@ -596,9 +634,7 @@ impl GitHub {
         let font = changes
             .iter()
             .any(|change| change.path().starts_with("fonts/"));
-        let (current_user, winget_pkgs) =
-            tokio::try_join!(self.get_username(), self.get_winget_pkgs().send())?;
-        let fork = self.get_winget_pkgs().owner(&current_user).send().await?;
+        let (fork, winget_pkgs) = tokio::try_join!(self.get_fork(), self.get_upstream())?;
         let branch_name = branch_name(identifier, version);
         let pull_request_branch = self
             .create_branch(&fork.id, &branch_name, winget_pkgs.default_branch_oid)
@@ -610,7 +646,8 @@ impl GitHub {
             .collect::<Vec<_>>();
         let deletions = if replace_version.is_some() {
             self.get_directory_content()
-                .owner(&current_user)
+                .owner(&fork.owner)
+                .repo(&fork.name)
                 .branch_name(&branch_name)
                 .path(&PackagePath::new(identifier, replace_version, None, font))
                 .call()
@@ -637,7 +674,7 @@ impl GitHub {
         self.create_pull_request(
             &winget_pkgs.id,
             &fork.id,
-            &format!("{current_user}:{}", pull_request_branch.name),
+            &format!("{}:{}", fork.owner, pull_request_branch.name),
             &winget_pkgs.default_branch_name,
             &commit_title,
             &pull_request_body()
@@ -697,6 +734,40 @@ impl GitHubFile {
 pub struct RepositoryData {
     pub id: Id,
     pub owner: String,
+    pub name: String,
     pub default_branch_name: String,
     pub default_branch_oid: GitObjectId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn explicit_settings_are_isolated_between_clients() {
+        let client = |owner: &str, reference: &str| {
+            GitHub::configured(
+                None,
+                Repository::new(owner.to_owned(), "packages"),
+                reference.to_owned(),
+                Some(Repository::new(owner.to_owned(), "renamed-packages")),
+            )
+            .unwrap()
+        };
+        let first = client("first", ":local:");
+        let second = client("second", "main");
+
+        assert_eq!(first.repository.owner(), "first");
+        assert_eq!(second.repository.owner(), "second");
+        assert!(local_manifests_enabled(&first.reference));
+        assert!(!local_manifests_enabled(&second.reference));
+        assert_eq!(
+            first.fork_repository().await.unwrap().to_string(),
+            "first/renamed-packages"
+        );
+        assert_eq!(
+            second.fork_repository().await.unwrap().to_string(),
+            "second/renamed-packages"
+        );
+    }
 }

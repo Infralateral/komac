@@ -1,7 +1,6 @@
 use anstream::println;
 use clap::Parser;
 use color_eyre::eyre::{Result, ensure};
-use futures_util::TryFutureExt;
 use secrecy::SecretString;
 use tokio::try_join;
 use winget_types::{PackageIdentifier, locale::Moniker};
@@ -66,10 +65,8 @@ impl MovePackage {
         let token_manager = TokenManager::handle(self.token).await?;
         let github = GitHub::new(&token_manager)?;
         let (fork, upstream, (versions, font)) = try_join!(
-            github
-                .get_username()
-                .and_then(|user| github.get_winget_pkgs().owner(user).send()),
-            github.get_winget_pkgs().send(),
+            github.get_fork(),
+            github.get_upstream(),
             github.get_versions(&self.old_identifier, self.font.then_some(true)),
         )?;
 

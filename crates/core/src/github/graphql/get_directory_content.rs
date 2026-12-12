@@ -5,13 +5,10 @@ use color_eyre::eyre::eyre;
 use cynic::{GraphQlResponse, QueryBuilder};
 
 use super::{
-    super::{GitHubError, client::GitHub, upstream, utils::PackagePath},
+    super::{GitHubError, client::GitHub, utils::PackagePath},
     GetFileContent, github_schema as schema,
 };
-use crate::github::{
-    github_ref,
-    local::{local_manifests_enabled, paths, read_file},
-};
+use crate::github::local::{local_manifests_enabled, paths, read_file};
 
 #[derive(cynic::QueryVariables)]
 pub struct GetDirectoryContentVariables<'a> {
@@ -91,7 +88,7 @@ impl GitHub {
         R: AsRef<str>,
         P: fmt::Display,
     {
-        if local_manifests_enabled() {
+        if local_manifests_enabled(&self.reference) {
             return read_file(path.to_string()).await;
         }
 
@@ -99,7 +96,7 @@ impl GitHub {
             .run_graphql_with_retry(&GetFileContent::build(GetDirectoryContentVariables::new(
                 &owner,
                 &repo,
-                &format!("{}:{path}", github_ref()),
+                &format!("{}:{path}", self.reference),
             )))
             .await?;
 
@@ -110,15 +107,17 @@ impl GitHub {
     #[builder]
     pub async fn get_directory_content(
         &self,
-        #[builder(default = upstream().owner())] owner: &str,
-        #[builder(default = upstream().name())] repo: &str,
+        owner: Option<&str>,
+        repo: Option<&str>,
         #[builder(default = "HEAD")] branch_name: &str,
         path: &PackagePath,
     ) -> Result<impl Iterator<Item = String>, GitHubError> {
-        if local_manifests_enabled() {
+        if local_manifests_enabled(&self.reference) {
             return Ok(paths(path.as_str()).await?.into_iter());
         }
 
+        let owner = owner.unwrap_or_else(|| self.repository.owner());
+        let repo = repo.unwrap_or_else(|| self.repository.name());
         let expression = format!("{branch_name}:{path}");
         let GraphQlResponse { data, errors } = self
             .run_graphql_with_retry(&GetDirectoryContent::build(

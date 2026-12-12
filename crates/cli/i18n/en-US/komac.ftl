@@ -301,7 +301,6 @@ arg-submit-skip-prompt = Skip the confirmation prompt to submit the package
 arg-submit-submit-all = Submit all packages present in the folder
 arg-sync-branch = The branch to sync. Without this, the fork's default branch is synced with upstream's default branch. With it, the branch is synced with upstream's branch of the same name
 arg-sync-fork = The fork to sync, if it is not `<you>/<upstream name>`, e.g. a renamed fork or one owned by an organization
-arg-sync-fork-owner = The owner of the fork, if it is not the authenticated user. Ignored when --fork is given
 arg-token = GitHub personal access token with the `public_repo` scope
 arg-token-remove-skip-prompt = Skip the confirmation prompt to delete the token
 arg-token-update-token = The new token to store

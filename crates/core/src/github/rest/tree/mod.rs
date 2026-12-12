@@ -17,9 +17,7 @@ use super::{
     super::{
         GitHubError,
         client::GitHub,
-        github_ref,
         local::{get_versions, local_manifests_enabled},
-        upstream,
         utils::PackagePath,
     },
     error::RestError,
@@ -49,7 +47,7 @@ impl GitHub {
         package_identifier: &PackageIdentifier,
         font: Option<bool>,
     ) -> Result<(BTreeSet<PackageVersion>, bool), GitHubError> {
-        if local_manifests_enabled() {
+        if local_manifests_enabled(&self.reference) {
             return get_versions(package_identifier, font).await;
         }
 
@@ -61,8 +59,8 @@ impl GitHub {
         for &font in paths {
             if let Some(versions) = self
                 .get_all_versions(
-                    upstream().owner(),
-                    upstream().name(),
+                    self.repository.owner(),
+                    self.repository.name(),
                     PackagePath::new(package_identifier, None, None, font),
                 )
                 .await?
@@ -71,7 +69,10 @@ impl GitHub {
             }
         }
 
-        Err(GitHubError::PackageNonExistent(package_identifier.clone()))
+        Err(GitHubError::PackageNonExistent(
+            package_identifier.clone(),
+            self.repository.clone(),
+        ))
     }
 
     /// Returns all valid package versions under a specific repository path
@@ -87,7 +88,7 @@ impl GitHub {
     ) -> Result<Option<BTreeSet<PackageVersion>>, GitHubError> {
         const SEPARATOR: char = '/';
 
-        let expression = format!("{}:{path}", github_ref());
+        let expression = format!("{}:{path}", self.reference);
         let tree = utf8_percent_encode(&expression, NON_ALPHANUMERIC);
         let result = self
             .rest(
@@ -159,8 +160,8 @@ mod tests {
                 write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
-        let github = GitHub(
-            ClientBuilder::new(
+        let github = GitHub {
+            http: ClientBuilder::new(
                 Client::builder()
                     .no_proxy()
                     .timeout(Duration::from_secs(5))
@@ -176,7 +177,10 @@ mod tests {
                 RequestBuilder::from_parts(client, request)
             })
             .build(),
-        );
+            repository: crate::github::Repository::default(),
+            reference: "HEAD".to_owned(),
+            fork_repository: None,
+        };
         let result = github
             .get_versions(&"Pulsar-Edit.Pulsar".parse().unwrap(), font)
             .await;
@@ -225,7 +229,7 @@ mod tests {
         for font in [None, Some(false), Some(true)] {
             let count = if font.is_none() { 2 } else { 1 };
             let error = lookup(vec![(404, "{}"); count], font).await.unwrap_err();
-            assert!(matches!(error, GitHubError::PackageNonExistent(_)));
+            assert!(matches!(error, GitHubError::PackageNonExistent(..)));
         }
     }
 

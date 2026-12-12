@@ -72,10 +72,8 @@ impl RemoveDeadVersions {
         let github = GitHub::new(token_manager)?;
 
         let (fork, winget_pkgs, (versions, font)) = try_join!(
-            github
-                .get_username()
-                .and_then(|current_user| github.get_winget_pkgs().owner(current_user).send()),
-            github.get_winget_pkgs().send(),
+            github.get_fork(),
+            github.get_upstream(),
             github.get_versions(&self.package_identifier, self.font.then_some(true))
         )?;
 

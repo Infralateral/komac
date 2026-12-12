@@ -1,5 +1,3 @@
-use std::env;
-
 use color_eyre::eyre::eyre;
 use cynic::{GraphQlResponse, QueryBuilder};
 
@@ -36,24 +34,18 @@ pub struct User {
 
 impl GitHub {
     pub async fn get_username(&self) -> Result<String, GitHubError> {
-        const KOMAC_FORK_OWNER: &str = "KOMAC_FORK_OWNER";
+        let GraphQlResponse { data, errors } = self
+            .run_graphql_with_retry(&GetCurrentUserLogin::build(()))
+            .await?;
 
-        if let Ok(login) = env::var(KOMAC_FORK_OWNER) {
-            Ok(login)
-        } else {
-            let GraphQlResponse { data, errors } = self
-                .run_graphql_with_retry(&GetCurrentUserLogin::build(()))
-                .await?;
+        let Some(data) = data else {
+            return Err(GitHubError::graphql_errors(
+                eyre!("failed to get username of current user"),
+                errors,
+            ));
+        };
 
-            let Some(data) = data else {
-                return Err(GitHubError::graphql_errors(
-                    eyre!("failed to get username of current user"),
-                    errors,
-                ));
-            };
-
-            Ok(data.username())
-        }
+        Ok(data.username())
     }
 }
 

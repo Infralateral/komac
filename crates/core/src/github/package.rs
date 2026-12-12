@@ -134,7 +134,7 @@ impl GitHub {
     ) -> Result<Package<'identifier, '_, Unversioned>, GitHubError> {
         let (versions, font) = match self.get_versions(identifier, font_hint).await {
             Ok(package) => package,
-            Err(GitHubError::PackageNonExistent(_)) => {
+            Err(GitHubError::PackageNonExistent(..)) => {
                 (BTreeSet::new(), font_hint.unwrap_or(false))
             }
             Err(err) => return Err(err),

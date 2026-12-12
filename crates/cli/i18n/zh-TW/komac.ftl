@@ -269,7 +269,6 @@ arg-submit-skip-prompt = 略過提交套件的確認提示
 arg-submit-submit-all = 提交資料夾中的所有套件
 arg-sync-branch = 要同步的分支。未指定時，分叉的預設分支會與上游的預設分支同步。指定時，該分支會與上游的同名分支同步
 arg-sync-fork = 要同步的分叉（如果不是 `<you>/<upstream name>`），例如重新命名過的分叉或組織擁有的分叉
-arg-sync-fork-owner = 分叉的擁有者（如果不是已驗證的使用者）。指定 --fork 時將忽略此選項
 arg-token = 具有 `public_repo` 範圍的 GitHub 個人存取權杖
 arg-token-remove-skip-prompt = 略過刪除權杖的確認提示
 arg-token-update-token = 要儲存的新權杖

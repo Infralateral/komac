@@ -5,18 +5,20 @@ use cynic::http::CynicReqwestError;
 use thiserror::Error;
 use winget_types::{ManifestType, PackageIdentifier};
 
-use super::{rest::RestError, upstream, utils::PackagePath};
+use super::{Repository, RepositoryParseError, rest::RestError, utils::PackagePath};
 
 #[derive(Debug, Error)]
 pub enum GitHubError {
+    #[error(transparent)]
+    Repository(#[from] RepositoryParseError),
     #[error("Failed to read local manifest path {}: {source}", path.display())]
     LocalRead { path: PathBuf, source: io::Error },
     #[error(transparent)]
     GraphQL(eyre::Error),
     #[error(transparent)]
     Rest(#[from] RestError),
-    #[error("{0} does not exist in {upstream}", upstream = upstream())]
-    PackageNonExistent(PackageIdentifier),
+    #[error("{0} does not exist in {1}")]
+    PackageNonExistent(PackageIdentifier, Repository),
     #[error("No {type} manifest was found in {path}")]
     ManifestNotFound {
         r#type: ManifestType,

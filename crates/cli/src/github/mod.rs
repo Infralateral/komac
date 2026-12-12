@@ -116,10 +116,10 @@ pub fn parse_repository(value: &str) -> Result<Repository, String> {
 
 pub fn localize_error(error: Report) -> Report {
     let message = match error.downcast_ref::<GitHubError>() {
-        Some(GitHubError::PackageNonExistent(identifier)) => fl!(
+        Some(GitHubError::PackageNonExistent(identifier, repository)) => fl!(
             "error-package-not-found",
             identifier = identifier.as_str(),
-            upstream = upstream().to_string()
+            upstream = repository.to_string()
         ),
         Some(GitHubError::ManifestNotFound { r#type, path }) => fl!(
             "error-manifest-not-found",

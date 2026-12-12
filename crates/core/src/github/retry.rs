@@ -70,13 +70,13 @@ impl GitHub {
         Vars: Serialize,
     {
         let request = self
-            .0
+            .http
             .post(GRAPHQL_URL)
             .json(operation)
             .build()
             .map_err(reqwest_middleware::Error::from)?;
         let response = run_graphql_request_with_retry(
-            &self.0,
+            &self.http,
             &request,
             erase_graphql_response::<ResponseData>,
         )
