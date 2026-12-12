@@ -38,6 +38,11 @@ use update_notifier::UpdateNotifier;
 
 use crate::i18n::fl;
 
+// Parallel YAML formatting contends on musl's allocator across worker threads.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const KOMAC_NAME: &str = env!("CARGO_BIN_NAME");
 
 fn main() -> Result<()> {
