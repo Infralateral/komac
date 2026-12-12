@@ -169,9 +169,9 @@ impl UpdateVersion {
                 possible_installer_files.insert(url.clone(), zip.possible_installer_files);
             }
             let mut installers = analyzer.into_installers();
-            for installer in &mut installers {
+            for update in &mut installers {
                 carry_over_nested_installer(
-                    installer,
+                    &mut update.installer,
                     &manifests.installer,
                     possible_installer_files
                         .get(&url)

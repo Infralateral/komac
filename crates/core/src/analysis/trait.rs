@@ -1,5 +1,5 @@
-use winget_types::installer::Installer;
+use super::InstallerUpdate;
 
 pub trait Installers {
-    fn installers(&self) -> Vec<Installer>;
+    fn installers(&self) -> Vec<InstallerUpdate>;
 }

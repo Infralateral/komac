@@ -5,7 +5,7 @@ use thiserror::Error;
 use winget_types::installer::{Architecture, Installer, InstallerType};
 
 use super::super::Installers;
-use crate::analysis::FontInfo;
+use crate::analysis::{FontInfo, InstallerUpdate};
 
 /// <https://learn.microsoft.com/en-us/typography/opentype/spec/otff#organization-of-an-opentype-font>
 const TRUETYPE_SIGNATURE: [u8; 4] = [0x00, 0x01, 0x00, 0x00];
@@ -98,12 +98,13 @@ pub enum FontAnalysis {
 }
 
 impl Installers for Font {
-    fn installers(&self) -> Vec<Installer> {
-        vec![Installer {
+    fn installers(&self) -> Vec<InstallerUpdate> {
+        let installer = Installer {
             r#type: Some(InstallerType::Font),
             architecture: Architecture::Neutral,
             ..Installer::default()
-        }]
+        };
+        vec![installer.into()]
     }
 }
 

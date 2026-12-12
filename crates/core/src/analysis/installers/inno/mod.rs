@@ -18,12 +18,12 @@ use super::utils::{
     RELATIVE_PROGRAM_DATA, RELATIVE_PROGRAM_FILES_32, RELATIVE_PROGRAM_FILES_64,
     RELATIVE_SYSTEM_DRIVE, RELATIVE_SYSTEM_ROOT, RELATIVE_WINDOWS_DIR,
 };
-use crate::analysis::Installers;
+use crate::analysis::{InstallerUpdate, Installers};
 
 const CODE: &str = "{code:";
 
 impl Installers for InnoInner {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         let scope = self.header().privileges_required().to_scope();
 
         let install_dir = scope.and_then(|scope| {
@@ -122,10 +122,10 @@ impl Installers for InnoInner {
             .privileges_required_overrides_allowed()
             .is_empty()
         {
-            vec![installer]
+            vec![installer.into()]
         } else {
             let Some(scope) = scope else {
-                return vec![installer];
+                return vec![installer.into()];
             };
 
             let has_scope_switch = self
@@ -164,7 +164,7 @@ impl Installers for InnoInner {
                 ..installer.clone()
             };
 
-            vec![installer, override_installer]
+            vec![installer.into(), override_installer.into()]
         }
     }
 }

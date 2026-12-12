@@ -17,7 +17,7 @@ fn check_installer(compressed: &[u8]) {
         nsis.install_directory.as_ref().map(|path| path.as_str()),
         Some(r"%LocalAppData%\Programs\System regression")
     );
-    let installer = nsis.installers().remove(0);
+    let installer = nsis.installers().remove(0).into_installer();
     let entries = &installer.apps_and_features_entries;
     assert_eq!(entries.len(), 1);
     let entry = entries.iter().next().unwrap();

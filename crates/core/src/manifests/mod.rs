@@ -8,12 +8,13 @@ use serde::Serialize;
 pub use url::Url;
 use winget_types::{
     Manifest, PackageIdentifier, PackageVersion, VersionManifest,
-    installer::{Installer, InstallerManifest},
+    installer::InstallerManifest,
     locale::{DefaultLocaleManifest, LocaleManifest},
     url::{DecodedUrl, ReleaseNotesUrl},
 };
 
 use crate::{
+    analysis::InstallerUpdate,
     github::{
         client::GitHubValues,
         utils::{
@@ -100,7 +101,7 @@ impl Manifests {
     pub fn update(
         &mut self,
         version: &PackageVersion,
-        installers: &[Installer],
+        installers: &[InstallerUpdate],
         possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
         github_values: &mut Option<GitHubValues>,
         release_notes_url: Option<&ReleaseNotesUrl>,

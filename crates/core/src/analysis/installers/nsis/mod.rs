@@ -56,7 +56,7 @@ use super::{
 };
 use crate::{
     analysis::{
-        Installers, extensions::FileExtension,
+        InstallerExt, InstallerUpdate, Installers, Optional, extensions::FileExtension,
         installers::nsis::first_header::finder::FirstHeaderFinder,
     },
     traits::{FromMachine, IntoWingetArchitecture},
@@ -369,7 +369,7 @@ fn has_arm64_payload(entries: &[Entry], decode: impl Fn(i32) -> String) -> bool 
 }
 
 impl Installers for Nsis {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         let product_code = self.registry.product_code().or_else(|| {
             self.literal_arp_entries
                 .iter()
@@ -385,9 +385,11 @@ impl Installers for Nsis {
             (Some(detected_scope), Some(install_directory_scope))
                 if detected_scope != install_directory_scope =>
             {
-                None
+                Optional::None
             }
-            (detected_scope, install_directory_scope) => detected_scope.or(install_directory_scope),
+            (detected_scope, install_directory_scope) => {
+                detected_scope.or(install_directory_scope).into()
+            }
         };
         let mut apps_and_features_entries = self
             .registry
@@ -422,7 +424,6 @@ impl Installers for Nsis {
             } else {
                 Some(InstallerType::Nullsoft)
             },
-            scope,
             product_code: product_code.map(str::to_owned),
             apps_and_features_entries,
             installation_metadata: InstallationMetadata::new_install_location(
@@ -470,9 +471,10 @@ impl Installers for Nsis {
                     },
                     ..installer.clone()
                 })
+                .map(InstallerUpdate::from)
                 .collect()
         } else {
-            vec![installer]
+            vec![installer.update(scope, None)]
         }
     }
 }
@@ -539,7 +541,7 @@ mod tests {
                 .build(),
         )
         .collect();
-        let installer = nsis.installers().remove(0);
+        let installer = nsis.installers().remove(0).into_installer();
         assert_eq!(installer.product_code.as_deref(), Some("Fallback.App"));
         assert_eq!(installer.scope, None);
         assert_eq!(
@@ -558,7 +560,7 @@ mod tests {
             "DisplayName",
             "Executed App",
         );
-        let installer = nsis.installers().remove(0);
+        let installer = nsis.installers().remove(0).into_installer();
         assert_eq!(installer.product_code.as_deref(), Some("Test.App"));
         assert_eq!(
             installer
@@ -579,7 +581,11 @@ mod tests {
             r"%LocalAppData%\Programs\Test App",
         );
         nsis.scope_switches = Some(scope_switches::ScopeSwitches::ElectronBuilder);
-        let installers = nsis.installers();
+        let installers = nsis
+            .installers()
+            .into_iter()
+            .map(InstallerUpdate::into_installer)
+            .collect::<Vec<_>>();
         assert_eq!(installers.len(), 2);
         assert_eq!(installers[0].scope, Some(Scope::User));
         assert_eq!(installers[1].scope, Some(Scope::Machine));
@@ -598,7 +604,11 @@ mod tests {
                 .build()
         );
         nsis.scope_switches = Some(scope_switches::ScopeSwitches::Tauri);
-        let installers = nsis.installers();
+        let installers = nsis
+            .installers()
+            .into_iter()
+            .map(InstallerUpdate::into_installer)
+            .collect::<Vec<_>>();
         assert_eq!(
             installers[0].switches,
             Switches::builder()
@@ -629,7 +639,10 @@ mod tests {
         ] {
             let nsis = nsis_with_scope_signals(RegRoot::HKEY_LOCAL_MACHINE, path);
             assert!(
-                nsis.installers()[0].installation_metadata.is_empty(),
+                nsis.installers()[0]
+                    .installer
+                    .installation_metadata
+                    .is_empty(),
                 "{path}"
             );
         }
@@ -641,7 +654,10 @@ mod tests {
         ] {
             let nsis = nsis_with_scope_signals(RegRoot::HKEY_LOCAL_MACHINE, path);
             assert!(
-                !nsis.installers()[0].installation_metadata.is_empty(),
+                !nsis.installers()[0]
+                    .installer
+                    .installation_metadata
+                    .is_empty(),
                 "{path}"
             );
         }
@@ -681,7 +697,7 @@ mod tests {
             "publisher",
             "Other Publisher",
         );
-        let installer = nsis.installers().remove(0);
+        let installer = nsis.installers().remove(0).into_installer();
         let entries = installer
             .apps_and_features_entries
             .iter()
@@ -717,7 +733,12 @@ mod tests {
             "DisplayName",
             "Not ARP",
         );
-        assert!(nsis.installers()[0].apps_and_features_entries.is_empty());
+        assert!(
+            nsis.installers()[0]
+                .installer
+                .apps_and_features_entries
+                .is_empty()
+        );
         assert_eq!(nsis.display_name(), None);
     }
 
@@ -728,7 +749,7 @@ mod tests {
                 .installers()
                 .remove(0);
 
-        assert_eq!(installer.scope, Some(Scope::Machine));
+        assert_eq!(installer.scope, Optional::Some(Scope::Machine));
     }
 
     #[test]
@@ -738,6 +759,6 @@ mod tests {
                 .installers()
                 .remove(0);
 
-        assert_eq!(installer.scope, None);
+        assert_eq!(installer.scope, Optional::None);
     }
 }

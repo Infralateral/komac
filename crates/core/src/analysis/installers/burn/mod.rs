@@ -24,7 +24,7 @@ use wix_burn_stub::WixBurnStub;
 use super::msi::Msi;
 use crate::{
     analysis::{
-        Installers,
+        InstallerExt, InstallerUpdate, Installers, Optional,
         installers::{
             burn::manifest::WixBundleScope,
             pe::{
@@ -139,11 +139,11 @@ impl Burn {
 }
 
 impl Installers for Burn {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         if let Some(ref msi) = self.msi {
             let mut installers = msi.installers();
-            for installer in &mut installers {
-                installer.r#type = Some(InstallerType::Burn);
+            for update in &mut installers {
+                update.installer.r#type = Some(InstallerType::Burn);
             }
             return installers;
         }
@@ -231,17 +231,9 @@ impl Installers for Burn {
             );
         }
 
-        vec![Installer {
+        let installer = Installer {
             architecture: self.architecture,
             r#type: Some(InstallerType::Burn),
-            // User scope should not be set for MSI installers until the below issue is fixed
-            // https://github.com/microsoft/winget-cli/issues/3011
-            scope: match manifest.registration.scope() {
-                WixBundleScope::Machine => Some(Scope::Machine),
-                WixBundleScope::User => Some(Scope::User),
-                WixBundleScope::MachineOrUser | WixBundleScope::UserOrMachine => None,
-            }
-            .filter(|scope| !scope.is_user()),
             apps_and_features_entries,
             installation_metadata: manifest
                 .variables
@@ -257,6 +249,14 @@ impl Installers for Burn {
                 })
                 .unwrap_or_default(),
             ..Installer::default()
-        }]
+        };
+        let scope = match manifest.registration.scope() {
+            WixBundleScope::Machine => Optional::Some(Scope::Machine),
+            // https://github.com/microsoft/winget-cli/issues/3011
+            WixBundleScope::User
+            | WixBundleScope::MachineOrUser
+            | WixBundleScope::UserOrMachine => Optional::None,
+        };
+        vec![installer.update(scope, None)]
     }
 }

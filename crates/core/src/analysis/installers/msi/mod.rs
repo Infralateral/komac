@@ -19,7 +19,10 @@ use winget_types::{
 };
 
 use crate::{
-    analysis::{installers::msi::directory_table::DirectoryTable, r#trait::Installers},
+    analysis::{
+        InstallerExt, InstallerUpdate, Installers, Optional,
+        installers::msi::directory_table::DirectoryTable,
+    },
     traits::{AsciiExt, path::NormalizePath},
 };
 
@@ -260,7 +263,7 @@ impl Msi {
 }
 
 impl Installers for Msi {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         let product_code = self.product_code();
         let product_name = self.product_name();
         let manufacturer = self.manufacturer();
@@ -275,9 +278,6 @@ impl Installers for Msi {
             } else {
                 InstallerType::Msi
             }),
-            // User scope should not be set for MSI installers until the below issue is fixed
-            // https://github.com/microsoft/winget-cli/issues/3011
-            scope: self.find_scope().filter(|scope| !scope.is_user()),
             switches: self.install_location_switches(),
             product_code: product_code.map(str::to_owned),
             apps_and_features_entries: if product_name.is_some()
@@ -303,6 +303,11 @@ impl Installers for Msi {
             ..Installer::default()
         };
 
-        vec![installer]
+        let scope = match self.find_scope() {
+            // https://github.com/microsoft/winget-cli/issues/3011
+            Some(Scope::User) => Optional::None,
+            scope => scope.into(),
+        };
+        vec![installer.update(scope, None)]
     }
 }

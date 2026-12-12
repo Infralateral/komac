@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use winget_types::installer::{Architecture, ElevationRequirement, Installer, Scope};
 
-use crate::analysis::extensions::FileExtension;
+use crate::analysis::{InstallerUpdate, extensions::FileExtension};
 
 fn locale_score(previous_installer: &Installer, new_installer: &Installer) -> f64 {
     let Some(previous_locale) = previous_installer.locale.as_ref() else {
@@ -86,20 +86,20 @@ fn duplicate_elevation_scope(installer: &Installer, installers: &[Installer]) ->
 
 pub fn match_installers(
     previous_installers: &[Installer],
-    new_installers: &[Installer],
-) -> HashMap<Installer, Installer> {
+    new_installers: &[InstallerUpdate],
+) -> HashMap<Installer, InstallerUpdate> {
     let found_architectures = new_installers
         .iter()
-        .filter_map(|installer| {
-            let url = &installer.url;
+        .filter_map(|update| {
+            let url = &update.installer.url;
             Architecture::from_url(url.as_str()).map(|architecture| (url, architecture))
         })
         .collect::<HashMap<_, _>>();
 
     let found_scopes = new_installers
         .iter()
-        .filter_map(|installer| {
-            let url = &installer.url;
+        .filter_map(|update| {
+            let url = &update.installer.url;
             Scope::find_in(url.as_str()).map(|scope| (url, scope))
         })
         .collect::<HashMap<_, _>>();
@@ -121,7 +121,8 @@ pub fn match_installers(
             let previous_extension = FileExtension::from_url(&previous_installer.url);
             let has_matching_nested_architecture =
                 previous_installer.nested_installer_type.is_some()
-                    && new_installers.iter().any(|new_installer| {
+                    && new_installers.iter().any(|update| {
+                        let new_installer = &update.installer;
                         new_installer.architecture == previous_installer.architecture
                             && FileExtension::from_url(&new_installer.url) == previous_extension
                     });
@@ -129,7 +130,8 @@ pub fn match_installers(
             let mut best_identity_match = (false, false);
             let mut best_match = None;
 
-            for new_installer in new_installers {
+            for update in new_installers {
+                let new_installer = &update.installer;
                 let installer_url = &new_installer.url;
                 // A different format or an explicitly different URL variant cannot
                 // replace this entry. Unknown variants remain eligible for shared
@@ -170,7 +172,7 @@ pub fn match_installers(
                 if new_installer.nested_installer_type == previous_installer.nested_installer_type {
                     score += 3.0;
                 }
-                if new_installer.scope == previous_installer.scope {
+                if update.scope.resolve(None) == previous_installer.scope {
                     score += 1.0;
                 }
                 score += locale_score(&previous_installer, new_installer);
@@ -208,7 +210,7 @@ pub fn match_installers(
                 {
                     max_score = score;
                     best_identity_match = identity_match;
-                    best_match = Some(new_installer);
+                    best_match = Some(update);
                 }
             }
 
@@ -220,9 +222,9 @@ pub fn match_installers(
 }
 
 pub fn unmatched_installers(
-    matched_installers: &HashMap<Installer, Installer>,
-    new_installers: &[Installer],
-) -> Vec<Installer> {
+    matched_installers: &HashMap<Installer, InstallerUpdate>,
+    new_installers: &[InstallerUpdate],
+) -> Vec<InstallerUpdate> {
     if new_installers.is_empty() {
         return Vec::new();
     }
@@ -233,18 +235,18 @@ pub fn unmatched_installers(
     let matched_installers = matched_installers
         .values()
         .cloned()
-        .map(|mut installer| {
-            installer.nested_installer_files.clear();
-            installer
+        .map(|mut update| {
+            update.installer.nested_installer_files.clear();
+            update
         })
         .collect::<HashSet<_>>();
 
     new_installers
         .iter()
-        .filter(|new_installer| {
-            let mut new_installer = Installer::clone(new_installer);
-            new_installer.nested_installer_files.clear();
-            !matched_installers.contains(&new_installer)
+        .filter(|update| {
+            let mut update = InstallerUpdate::clone(update);
+            update.installer.nested_installer_files.clear();
+            !matched_installers.contains(&update)
         })
         .cloned()
         .collect()
@@ -263,7 +265,10 @@ mod tests {
         url::DecodedUrl,
     };
 
-    use crate::match_installers::{match_installers, unmatched_installers};
+    use crate::{
+        analysis::InstallerUpdate,
+        match_installers::{match_installers, unmatched_installers},
+    };
 
     #[rstest]
     #[case::wrapper_to_direct("app.exe/download", "app.exe")]
@@ -296,13 +301,13 @@ mod tests {
                 .unwrap(),
             ..Installer::default()
         };
-        let mut candidates = vec![expected.clone(), portable];
+        let mut candidates = vec![InstallerUpdate::from(expected.clone()), portable.into()];
         if reverse {
             candidates.reverse();
         }
         assert_eq!(
             match_installers(from_ref(&previous), &candidates),
-            HashMap::from([(previous, expected)]),
+            HashMap::from([(previous, expected.into())]),
         );
     }
 
@@ -342,17 +347,18 @@ mod tests {
             installer_user_x64.clone(),
             previous_machine_x64.clone(),
         ];
-        let new_installers = vec![
+        let new_installers = [
             installer_user_x86.clone(),
             installer_x86.clone(),
             installer_user_x64.clone(),
             installer_x64.clone(),
-        ];
+        ]
+        .map(InstallerUpdate::from);
         let expected = HashMap::from([
-            (installer_user_x86.clone(), installer_user_x86),
-            (previous_machine_x86, installer_x86),
-            (installer_user_x64.clone(), installer_user_x64),
-            (previous_machine_x64, installer_x64),
+            (installer_user_x86.clone(), installer_user_x86.into()),
+            (previous_machine_x86, installer_x86.into()),
+            (installer_user_x64.clone(), installer_user_x64.into()),
+            (previous_machine_x64, installer_x64.into()),
         ]);
         assert_eq!(
             match_installers(&previous_installers, &new_installers),
@@ -377,6 +383,7 @@ mod tests {
             ..Installer::default()
         };
 
+        let new = InstallerUpdate::from(new);
         let matched = match_installers(from_ref(&previous), from_ref(&new));
 
         assert!(matched.is_empty());
@@ -400,6 +407,8 @@ mod tests {
             url: DecodedUrl::from_str("https://example.com/app-2.0-arm64.exe").unwrap(),
             ..Installer::default()
         };
+        let new_x64 = InstallerUpdate::from(new_x64);
+        let new_arm64 = InstallerUpdate::from(new_arm64);
         let new_installers = vec![new_x64.clone(), new_arm64.clone()];
 
         let matched_installers = match_installers(from_ref(&previous_x64), &new_installers);
@@ -436,9 +445,9 @@ mod tests {
             nested_installer_files: BTreeSet::from([nested_file("bold.ttf")]),
             ..regular.clone()
         };
-        let matched = HashMap::from([(Installer::default(), regular)]);
+        let matched = HashMap::from([(Installer::default(), regular.into())]);
 
-        assert!(unmatched_installers(&matched, &[bold]).is_empty());
+        assert!(unmatched_installers(&matched, &[bold.into()]).is_empty());
     }
 
     #[test]
@@ -450,7 +459,7 @@ mod tests {
             ..Installer::default()
         };
         let mut previous = Vec::new();
-        let mut new = vec![new_zip.clone()];
+        let mut new = vec![InstallerUpdate::from(new_zip.clone())];
         let mut expected = HashMap::new();
         for architecture in [Architecture::X64, Architecture::Arm64] {
             let previous_zip = Installer {
@@ -470,8 +479,11 @@ mod tests {
                 ..previous_msix.clone()
             };
             previous.extend([previous_zip.clone(), previous_msix.clone()]);
-            new.push(new_msix.clone());
-            expected.extend([(previous_zip, new_zip.clone()), (previous_msix, new_msix)]);
+            new.push(InstallerUpdate::from(new_msix.clone()));
+            expected.extend([
+                (previous_zip, new_zip.clone().into()),
+                (previous_msix, new_msix.into()),
+            ]);
         }
 
         let matched = match_installers(&previous, &new);
@@ -512,8 +524,11 @@ mod tests {
         };
 
         assert_eq!(
-            match_installers(from_ref(&previous_x64), &[new_x86, new_x64.clone()],),
-            HashMap::from([(previous_x64, new_x64)])
+            match_installers(
+                from_ref(&previous_x64),
+                &[new_x86.into(), new_x64.clone().into()],
+            ),
+            HashMap::from([(previous_x64, new_x64.into())])
         );
     }
 
@@ -549,11 +564,11 @@ mod tests {
         assert_eq!(
             match_installers(
                 &[previous_portable_x86.clone(), previous_nsis_x64.clone()],
-                &[new_nsis_x86.clone(), new_portable_x64.clone()],
+                &[new_nsis_x86.clone().into(), new_portable_x64.clone().into()],
             ),
             HashMap::from([
-                (previous_portable_x86, new_portable_x64),
-                (previous_nsis_x64, new_nsis_x86),
+                (previous_portable_x86, new_portable_x64.into()),
+                (previous_nsis_x64, new_nsis_x86.into()),
             ])
         );
     }
@@ -588,16 +603,18 @@ mod tests {
                 ..Installer::default()
             },
         ];
-        let new_installers = vec![Installer {
+        let new_installers = vec![InstallerUpdate::from(Installer {
             architecture,
             url: DecodedUrl::from_str(new_url).unwrap(),
             ..Installer::default()
-        }];
+        })];
 
         let mut installers = match_installers(&previous_installers, &new_installers)
             .into_iter()
             .map(|(previous_installer, new_installer)| {
-                new_installer.clone().merge_with(previous_installer)
+                new_installer
+                    .into_installer()
+                    .merge_with(previous_installer)
             })
             .collect::<Vec<_>>();
         installers.sort_unstable();
@@ -671,9 +688,12 @@ mod tests {
         assert_eq!(
             match_installers(
                 from_ref(&previous_installer),
-                &[competing_installer, expected_installer.clone()],
+                &[
+                    competing_installer.into(),
+                    expected_installer.clone().into()
+                ],
             ),
-            HashMap::from([(previous_installer, expected_installer)])
+            HashMap::from([(previous_installer, expected_installer.into())])
         );
     }
 
@@ -775,9 +795,12 @@ mod tests {
         assert_eq!(
             match_installers(
                 from_ref(&previous_installer),
-                &[competing_installer, expected_installer.clone()],
+                &[
+                    competing_installer.into(),
+                    expected_installer.clone().into()
+                ],
             ),
-            HashMap::from([(previous_installer, expected_installer)])
+            HashMap::from([(previous_installer, expected_installer.into())])
         );
     }
 }

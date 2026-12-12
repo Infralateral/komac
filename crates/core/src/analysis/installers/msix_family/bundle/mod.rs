@@ -10,17 +10,14 @@ use color_eyre::Result;
 use manifest::{Bundle, Identity, Package};
 use percent_encoding::percent_decode_str;
 use quick_xml::{Reader, events::Event};
-use winget_types::{
-    Sha256String,
-    installer::{Installer, PackageFamilyName},
-};
+use winget_types::{Sha256String, installer::PackageFamilyName};
 use zip::ZipArchive;
 
 use super::{
     Msix,
     utils::{hash_signature, read_manifest},
 };
-use crate::analysis::Installers;
+use crate::analysis::{InstallerUpdate, Installers};
 
 pub struct MsixBundle {
     pub signature_sha_256: Sha256String,
@@ -94,14 +91,15 @@ impl MsixBundle {
 }
 
 impl Installers for MsixBundle {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         self.msix_files
             .iter()
-            .map(|msix| Installer {
-                signature_sha_256: Some(self.signature_sha_256),
-                package_family_name: Some(self.package_family_name),
-                ..msix.installers().swap_remove(0)
+            .map(|msix| {
+                let mut update = msix.installers().swap_remove(0);
+                update.installer.signature_sha_256 = Some(self.signature_sha_256);
+                update.installer.package_family_name = Some(self.package_family_name);
+                update
             })
-            .collect::<Vec<_>>()
+            .collect()
     }
 }

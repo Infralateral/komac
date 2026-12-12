@@ -14,7 +14,10 @@ use winget_types::installer::{
 };
 use zip::ZipArchive;
 
-use super::{super::Analyzer, font::FontAnalysis};
+use super::{
+    super::{Analyzer, InstallerUpdate},
+    font::FontAnalysis,
+};
 use crate::analysis::extensions::FileExtension;
 
 const IGNORABLE_FOLDERS: [&str; 2] = ["__MACOSX", "resources"];
@@ -102,15 +105,26 @@ pub struct Zip<R: Read + Seek> {
     archive: ZipArchive<R>,
     font_analysis: FontAnalysis,
     pub possible_installer_files: Vec<Utf8PathBuf>,
-    pub installers: Vec<Installer>,
+    pub installers: Vec<InstallerUpdate>,
 }
 
 #[derive(Clone)]
 pub struct MatchedInstaller {
-    pub installer: Installer,
+    pub update: InstallerUpdate,
     pub file_version: Option<String>,
     pub product_version: Option<String>,
     pub font_version: Option<String>,
+}
+
+fn nested_update(
+    mut update: InstallerUpdate,
+    files: &BTreeSet<NestedInstallerFiles>,
+) -> InstallerUpdate {
+    let installer = &mut update.installer;
+    installer.nested_installer_type = installer.r#type.and_then(|kind| kind.try_into().ok());
+    installer.r#type = Some(InstallerType::Zip);
+    installer.nested_installer_files.clone_from(files);
+    update
 }
 
 impl<R: Read + Seek> Zip<R> {
@@ -148,20 +162,16 @@ impl<R: Read + Seek> Zip<R> {
 
             file_installers
                 .into_iter()
-                .map(|installer| Installer {
-                    r#type: Some(InstallerType::Zip),
-                    nested_installer_type: installer
-                        .r#type
-                        .and_then(|installer_type| installer_type.try_into().ok()),
-                    nested_installer_files: nested_installer_files.clone(),
-                    ..installer
-                })
+                .map(|update| nested_update(update, &nested_installer_files))
                 .collect()
         } else {
-            vec![Installer {
-                r#type: Some(InstallerType::Zip),
-                ..Installer::default()
-            }]
+            vec![
+                Installer {
+                    r#type: Some(InstallerType::Zip),
+                    ..Installer::default()
+                }
+                .into(),
+            ]
         };
 
         Ok(Self {
@@ -198,7 +208,7 @@ impl<R: Read + Seek> Zip<R> {
         }
         let first_file_is_portable = first_file_installers
             .first()
-            .is_some_and(|installer| installer.r#type == Some(InstallerType::Portable));
+            .is_some_and(|update| update.installer.r#type == Some(InstallerType::Portable));
         let nested_installer_files = paths
             .iter()
             .map(|path| {
@@ -214,14 +224,7 @@ impl<R: Read + Seek> Zip<R> {
             .collect::<Result<BTreeSet<_>>>()?;
         self.installers = first_file_installers
             .into_iter()
-            .map(|installer| Installer {
-                r#type: Some(InstallerType::Zip),
-                nested_installer_type: installer
-                    .r#type
-                    .and_then(|installer_type| installer_type.try_into().ok()),
-                nested_installer_files: nested_installer_files.clone(),
-                ..installer
-            })
+            .map(|update| nested_update(update, &nested_installer_files))
             .collect();
         Ok(())
     }
@@ -230,7 +233,7 @@ impl<R: Read + Seek> Zip<R> {
         Ok(self
             .analyze_matches_with_metadata(matches)?
             .into_iter()
-            .map(|analysis| analysis.installer)
+            .map(|analysis| analysis.update.into_installer())
             .collect())
     }
 
@@ -301,16 +304,9 @@ impl<R: Read + Seek> Zip<R> {
                 Ok(nested_analyzer
                     .installers
                     .into_iter()
-                    .map(move |installer| Installer {
-                        r#type: Some(InstallerType::Zip),
-                        nested_installer_type: installer
-                            .r#type
-                            .and_then(|installer_type| installer_type.try_into().ok()),
-                        nested_installer_files: nested_installer_files.clone(),
-                        ..installer
-                    })
-                    .map(move |installer| MatchedInstaller {
-                        installer,
+                    .map(move |update| nested_update(update, &nested_installer_files))
+                    .map(move |update| MatchedInstaller {
+                        update,
                         file_version: file_version.clone(),
                         product_version: product_version.clone(),
                         font_version: font_version.clone(),
@@ -328,7 +324,7 @@ impl<R: Read + Seek> Zip<R> {
         archive: &mut ZipArchive<R>,
         path: &Utf8Path,
         font_analysis: FontAnalysis,
-    ) -> Result<Vec<Installer>> {
+    ) -> Result<Vec<InstallerUpdate>> {
         let mut chosen_file = archive.by_name(path.as_str())?;
         let mut temp_file = tempfile::tempfile()?;
         io::copy(&mut chosen_file, &mut temp_file)?;
@@ -388,7 +384,7 @@ mod tests {
         let analyzer = Analyzer::new(&mut reader, file_name, FontAnalysis::None)?;
 
         assert!(analyzer.zip.is_some());
-        let installer = &analyzer.installers[0];
+        let installer = &analyzer.installers[0].installer;
         assert_eq!(installer.r#type, Some(InstallerType::Zip));
         assert_eq!(
             installer.nested_installer_type,
@@ -447,7 +443,7 @@ mod tests {
         )])?);
 
         let analyzer = Analyzer::new(&mut reader, "gameinput.nupkg", FontAnalysis::None)?;
-        let installer = &analyzer.installers[0];
+        let installer = &analyzer.installers[0].installer;
         assert_eq!(installer.r#type, Some(InstallerType::Zip));
         assert_eq!(
             installer.nested_installer_type,
@@ -499,7 +495,7 @@ mod tests {
         for file_name in ["framework.appx", "framework.msix"] {
             let mut reader = Cursor::new(&appx);
             let analyzer = Analyzer::new(&mut reader, file_name, FontAnalysis::None)?;
-            let installer = &analyzer.installers[0];
+            let installer = &analyzer.installers[0].installer;
             assert!(analyzer.zip.is_none());
             assert_eq!(installer.r#type, Some(InstallerType::Appx));
             assert_eq!(
@@ -526,7 +522,7 @@ mod tests {
         let nested_path = "tools/SharedLibrary/ret/Native/framework.appx";
         let mut reader = Cursor::new(zip_with_files(&[(nested_path, &appx)])?);
         let mut analyzer = Analyzer::new(&mut reader, "framework.nupkg", FontAnalysis::None)?;
-        let installer = &analyzer.installers[0];
+        let installer = &analyzer.installers[0].installer;
         assert_eq!(installer.r#type, Some(InstallerType::Zip));
         assert_eq!(
             installer.nested_installer_type,
@@ -577,6 +573,7 @@ mod tests {
         assert_eq!(matched.len(), 1);
         assert_eq!(
             matched[0]
+                .update
                 .installer
                 .nested_installer_files
                 .first()
@@ -630,7 +627,7 @@ mod tests {
             FontAnalysis::Full,
         )?;
 
-        assert_eq!(installers[0].r#type, Some(InstallerType::Font));
+        assert_eq!(installers[0].installer.r#type, Some(InstallerType::Font));
         Ok(())
     }
 
@@ -646,13 +643,14 @@ mod tests {
         zip.select_all()?;
 
         let paths = zip.installers[0]
+            .installer
             .nested_installer_files
             .iter()
             .map(|file| file.relative_file_path.as_str())
             .collect::<Vec<_>>();
         assert_eq!(paths, ["first.ttf", "nested/second.TTF"]);
         assert_eq!(
-            zip.installers[0].nested_installer_type,
+            zip.installers[0].installer.nested_installer_type,
             Some(winget_types::installer::NestedInstallerType::Font)
         );
         Ok(())
@@ -682,9 +680,14 @@ mod tests {
 
         let zip = Zip::new(Cursor::new(zip_bytes), FontAnalysis::Full)?;
 
-        assert_eq!(zip.installers[0].r#type, Some(InstallerType::Zip));
-        assert_eq!(zip.installers[0].nested_installer_type, None);
-        assert!(zip.installers[0].nested_installer_files.is_empty());
+        assert_eq!(zip.installers[0].installer.r#type, Some(InstallerType::Zip));
+        assert_eq!(zip.installers[0].installer.nested_installer_type, None);
+        assert!(
+            zip.installers[0]
+                .installer
+                .nested_installer_files
+                .is_empty()
+        );
         Ok(())
     }
 

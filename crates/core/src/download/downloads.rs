@@ -76,7 +76,7 @@ impl Downloads {
                     && file_analyzer
                         .installers
                         .iter()
-                        .all(|installer| installer.nested_installer_files.is_empty())
+                        .all(|update| update.installer.nested_installer_files.is_empty())
                 {
                     let nested_files = fix_relative_paths(
                         previous.nested_installer_files,
@@ -89,10 +89,11 @@ impl Downloads {
                     let matched = zip.analyze_files_with_metadata(&paths)?;
                     if !matched.is_empty() {
                         file_analyzer.installers =
-                            matched.into_iter().map(|entry| entry.installer).collect();
+                            matched.into_iter().map(|entry| entry.update).collect();
                     }
                 }
-                for installer in &mut file_analyzer.installers {
+                for update in &mut file_analyzer.installers {
+                    let installer = &mut update.installer;
                     if let Some(architecture) = architecture {
                         installer.architecture = architecture;
                     }
@@ -219,9 +220,17 @@ mod tests {
         let results = files.analyze(Some(&manifest)).await?;
         let analyzer = results.values().next().unwrap();
         assert!(analyzer.zip.is_none());
-        assert_eq!(analyzer.installers[0].r#type, Some(InstallerType::Msi));
-        assert_eq!(analyzer.installers[0].architecture, architecture);
-        assert!(analyzer.installers[0].nested_installer_files.is_empty());
+        assert_eq!(
+            analyzer.installers[0].installer.r#type,
+            Some(InstallerType::Msi)
+        );
+        assert_eq!(analyzer.installers[0].installer.architecture, architecture);
+        assert!(
+            analyzer.installers[0]
+                .installer
+                .nested_installer_files
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -303,9 +312,12 @@ mod tests {
         let results = files.analyze(Some(&manifest)).await?;
         let (url, analyzer) = results.into_iter().next().unwrap();
         let expected_architecture = architecture_override.unwrap_or(Architecture::X64);
-        assert_eq!(analyzer.installers[0].architecture, expected_architecture);
         assert_eq!(
-            analyzer.installers[0].nested_installer_type,
+            analyzer.installers[0].installer.architecture,
+            expected_architecture
+        );
+        assert_eq!(
+            analyzer.installers[0].installer.nested_installer_type,
             Some(NestedInstallerType::Msi)
         );
         let candidates = HashMap::from([(
@@ -467,10 +479,10 @@ mod tests {
             };
             let results = files.analyze(Some(&manifest)).await?;
             let analyzer = results.values().next().unwrap();
-            assert_eq!(analyzer.installers[0].r#type, Some(expected));
+            assert_eq!(analyzer.installers[0].installer.r#type, Some(expected));
             if expected == InstallerType::Zip {
                 assert_eq!(
-                    analyzer.installers[0].nested_installer_type,
+                    analyzer.installers[0].installer.nested_installer_type,
                     Some(NestedInstallerType::Font)
                 );
                 assert_eq!(

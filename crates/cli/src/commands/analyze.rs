@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256, digest::Output};
 use winget_types::{Sha256String, installer::Installer};
 
 use crate::{
-    analysis::{Analyzer, FontAnalysis, FontInfo, PeInfo},
+    analysis::{Analyzer, FontAnalysis, FontInfo, InstallerUpdate, PeInfo},
     i18n::fl,
     manifest_output::print_manifest,
     manifests::to_yaml_string,
@@ -69,16 +69,21 @@ impl Analyze {
             })
             .transpose()?;
 
-        let mut analyzer = Analyzer::new(&mut file, file_name, FontAnalysis::Full)?;
+        let analyzer = Analyzer::new(&mut file, file_name, FontAnalysis::Full)?;
+        let mut installers = analyzer
+            .installers
+            .into_iter()
+            .map(InstallerUpdate::into_installer)
+            .collect::<Vec<_>>();
         if let Some(sha_256) = sha_256 {
-            for installer in &mut analyzer.installers {
+            for installer in &mut installers {
                 installer.sha_256 = sha_256;
             }
         }
         let yaml = match (
             analyzer.pe_info.as_ref(),
             analyzer.font_info.as_ref(),
-            analyzer.installers.as_slice(),
+            installers.as_slice(),
         ) {
             (Some(pe_info), None, [installer]) => {
                 to_yaml_string(&AnalyzeSingleOutput { pe_info, installer })?

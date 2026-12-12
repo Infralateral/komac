@@ -190,8 +190,8 @@ pub(super) async fn analyze_sources(
                 }
             };
             if let Some(architecture) = architecture {
-                for installer in &mut analysis.installers {
-                    installer.installer.architecture = architecture;
+                for matched in &mut analysis.installers {
+                    matched.update.installer.architecture = architecture;
                 }
             }
             Ok(analysis)
@@ -272,8 +272,8 @@ fn analyze_download(
         analyzer
             .installers
             .drain(..)
-            .map(|installer| MatchedInstaller {
-                installer,
+            .map(|update| MatchedInstaller {
+                update,
                 file_version: analyzer.file_version.clone(),
                 product_version: analyzer.product_version.clone(),
                 font_version: analyzer.font_version.clone(),
@@ -282,7 +282,7 @@ fn analyze_download(
     };
 
     for analysis in &mut installers {
-        let installer = &mut analysis.installer;
+        let installer = &mut analysis.update.installer;
         if let Some(architecture) = architecture {
             installer.architecture = architecture;
         }
@@ -335,7 +335,7 @@ impl From<ArtifactAnalysis> for AnalyzedArtifact {
 
 impl From<MatchedInstaller> for AnalyzedInstaller {
     fn from(analysis: MatchedInstaller) -> Self {
-        let installer = analysis.installer;
+        let installer = analysis.update.into_installer();
         Self {
             versions: DetectedVersions {
                 file: analysis.file_version,
@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn installer_analysis_preserves_its_detected_versions() {
         let installer = AnalyzedInstaller::from(MatchedInstaller {
-            installer: Installer::default(),
+            update: Installer::default().into(),
             file_version: Some("1.2.3.4".to_owned()),
             product_version: Some("1.2.3".to_owned()),
             font_version: Some("Version 1.234".to_owned()),

@@ -184,7 +184,7 @@ pub async fn update_package(
     let installer_results = download_results
         .iter_mut()
         .flat_map(|analysis| mem::take(&mut analysis.installers))
-        .map(|analysis| analysis.installer)
+        .map(|analysis| analysis.update)
         .collect::<Vec<_>>();
 
     let product_version = first_non_empty(
@@ -204,7 +204,7 @@ pub async fn update_package(
     );
     let display_version = installer_results
         .iter()
-        .flat_map(|installer| installer.apps_and_features_entries.iter())
+        .flat_map(|update| update.installer.apps_and_features_entries.iter())
         .filter_map(|entry| entry.display_version.as_ref())
         .find(|value| !value.as_str().trim().is_empty());
 

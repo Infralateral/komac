@@ -17,7 +17,7 @@ use winget_types::{
 };
 
 use crate::{
-    analysis::extensions::FileExtension,
+    analysis::{InstallerUpdate, Optional, extensions::FileExtension},
     match_installers::{match_installers, unmatched_installers},
 };
 
@@ -36,7 +36,7 @@ pub trait InstallerManifestExt {
 
     fn update_installers(
         &mut self,
-        new_installers: &[Installer],
+        new_installers: &[InstallerUpdate],
         possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
     );
 }
@@ -135,12 +135,15 @@ impl InstallerManifestExt for InstallerManifest {
 
     fn update_installers(
         &mut self,
-        new_installers: &[Installer],
+        new_installers: &[InstallerUpdate],
         possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
     ) {
         // The previous root release date does not apply to new downloads.
         self.release_date = None;
         let previous_installers = self.inherit_manifest_properties().collect::<Vec<_>>();
+        // Resolve updated fields separately so flatten cannot restore an explicit Unset.
+        let root_scope = self.scope.take();
+        let root_elevation = self.elevation_requirement.take();
 
         let url_counts = previous_installers
             .iter()
@@ -151,9 +154,9 @@ impl InstallerManifestExt for InstallerManifest {
         let unmatched_installers = unmatched_installers(&matched_installers, new_installers);
         self.installers = matched_installers
             .into_iter()
-            .map(|(mut previous_installer, new_installer)| {
+            .map(|(mut previous_installer, update)| {
                 let possible_installer_files = possible_installer_files
-                    .get(&new_installer.url)
+                    .get(&update.installer.url)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
                 let previous_nested_files =
@@ -161,8 +164,7 @@ impl InstallerManifestExt for InstallerManifest {
                 let duplicate_url = url_counts
                     .get(&previous_installer.url)
                     .is_some_and(|count| *count > 1);
-                let mut installer =
-                    merge_installer(previous_installer, new_installer, duplicate_url);
+                let mut installer = merge_installer(previous_installer, update, duplicate_url);
 
                 let nested_files = if !previous_nested_files.is_empty() {
                     previous_nested_files
@@ -176,7 +178,11 @@ impl InstallerManifestExt for InstallerManifest {
 
                 installer
             })
-            .chain(unmatched_installers)
+            .chain(
+                unmatched_installers
+                    .into_iter()
+                    .map(|update| update.resolve(root_scope, root_elevation)),
+            )
             .collect();
         self.flatten();
     }
@@ -271,29 +277,41 @@ impl InstallerManifestExt for InstallerManifest {
 }
 
 fn merge_installer(
-    previous_installer: Installer,
-    new_installer: Installer,
+    mut previous_installer: Installer,
+    mut update: InstallerUpdate,
     duplicate_url: bool,
 ) -> Installer {
-    let new_installer = if previous_installer.r#type == Some(InstallerType::Zip)
+    if previous_installer.r#type == Some(InstallerType::Zip)
         && matches!(
-            new_installer.r#type,
+            update.installer.r#type,
             Some(InstallerType::Appx | InstallerType::Msix)
-        ) {
+        )
+    {
         // The same APPX/MSIX bytes can back both a native package and a ZIP entry.
-        // Refresh the artifact fields without importing package registration metadata
-        // or replacing the archive's declared nested installer and portable settings.
-        Installer {
-            architecture: new_installer.architecture,
+        // Only the artifact fields apply to the ZIP view.
+        update = Installer {
+            architecture: update.installer.architecture,
             r#type: Some(InstallerType::Zip),
-            url: new_installer.url,
-            sha_256: new_installer.sha_256,
-            release_date: new_installer.release_date,
+            url: update.installer.url,
+            sha_256: update.installer.sha_256,
+            release_date: update.installer.release_date,
             ..Installer::default()
         }
-    } else {
-        new_installer
-    };
+        .into();
+    }
+    if duplicate_url {
+        // One executable can serve multiple configurations with different switches.
+        // Keep their declared scopes over a detected default, but respect explicit removals.
+        update.installer.architecture = previous_installer.architecture;
+        if previous_installer.scope.is_some() && matches!(update.scope, Optional::Some(_)) {
+            update.scope = Optional::None;
+        }
+    }
+    // Consume the defaults so merge_with cannot restore an explicitly removed value.
+    let new_installer = update.resolve(
+        previous_installer.scope.take(),
+        previous_installer.elevation_requirement.take(),
+    );
     let installer_type = match (previous_installer.r#type, new_installer.r#type) {
         (Some(InstallerType::Portable), _) | (_, Some(InstallerType::Portable)) => {
             previous_installer.r#type
@@ -313,18 +331,9 @@ fn merge_installer(
             .nested_installer_type
             .or(previous_installer.nested_installer_type),
     };
-    let previous_architecture = previous_installer.architecture;
-    let previous_scope = previous_installer.scope;
     let mut installer = new_installer.merge_with(previous_installer);
     installer.r#type = installer_type;
     installer.nested_installer_type = nested_installer_type;
-
-    if duplicate_url {
-        // One executable can serve multiple manifest entries. Analysis sees its default
-        // configuration, so retain each entry's declared architecture and scope.
-        installer.architecture = previous_architecture;
-        installer.scope = previous_scope.or(installer.scope);
-    }
     installer
 }
 
@@ -380,7 +389,18 @@ mod tests {
     };
 
     use super::{InstallerManifestExt, fix_relative_paths, merge_installer};
-    use crate::manifests::to_yaml_string;
+    use crate::{
+        analysis::{InstallerUpdate, Optional},
+        manifests::to_yaml_string,
+    };
+
+    fn updates(installers: &[Installer]) -> Vec<InstallerUpdate> {
+        installers
+            .iter()
+            .cloned()
+            .map(InstallerUpdate::from)
+            .collect()
+    }
 
     #[test]
     fn update_preserves_artifact_variants_and_dependency() {
@@ -426,7 +446,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
-        manifest.update_installers(&new_installers, &HashMap::new());
+        manifest.update_installers(&updates(&new_installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         let updated = manifest.inherit_manifest_properties().collect::<Vec<_>>();
@@ -694,7 +714,7 @@ mod tests {
                     ..Installer::default()
                 }
             });
-        manifest.update_installers(&installers, &HashMap::new());
+        manifest.update_installers(&updates(&installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.installers.len(), 2);
@@ -718,6 +738,43 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unset_fields_override_root_defaults_for_matched_and_added_installers() {
+        use winget_types::installer::ElevationRequirement;
+        let updates =
+            [Architecture::X64, Architecture::Arm64].map(|architecture| InstallerUpdate {
+                installer: Installer {
+                    architecture,
+                    r#type: Some(InstallerType::Inno),
+                    url: format!("https://example.com/app-{architecture}.exe")
+                        .parse()
+                        .unwrap(),
+                    ..Installer::default()
+                },
+                scope: Optional::Unset,
+                elevation_requirement: Optional::Unset,
+            });
+        let mut manifest = InstallerManifest {
+            scope: Some(Scope::User),
+            elevation_requirement: Some(ElevationRequirement::ElevatesSelf),
+            installers: vec![updates[0].installer.clone()],
+            ..InstallerManifest::default()
+        };
+
+        manifest.update_installers(&updates, &HashMap::new());
+        manifest.normalize_installers(&DefaultLocaleManifest::default());
+
+        assert_eq!(manifest.scope, None);
+        assert_eq!(manifest.elevation_requirement, None);
+        assert_eq!(manifest.installers.len(), 2);
+        assert!(
+            manifest
+                .installers
+                .iter()
+                .all(|entry| entry.scope.is_none() && entry.elevation_requirement.is_none())
+        );
     }
 
     #[test]
@@ -770,7 +827,7 @@ mod tests {
             },
         );
 
-        manifest.update_installers(&installers, &HashMap::new());
+        manifest.update_installers(&updates(&installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.scope, None);
@@ -845,7 +902,7 @@ mod tests {
             ..Installer::default()
         });
 
-        manifest.update_installers(&installers, &HashMap::new());
+        manifest.update_installers(&updates(&installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.installers.len(), 6);
@@ -904,7 +961,7 @@ mod tests {
             ..Installer::default()
         };
 
-        manifest.update_installers(&[installer], &HashMap::new());
+        manifest.update_installers(&[installer.into()], &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.product_code.as_deref(), Some("zip-product"));
@@ -994,7 +1051,7 @@ mod tests {
             ..InstallerManifest::default()
         };
 
-        manifest.update_installers(&new_installers, &HashMap::new());
+        manifest.update_installers(&updates(&new_installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.installers.len(), 2);
@@ -1042,7 +1099,7 @@ mod tests {
             ..Installer::default()
         };
 
-        manifest.update_installers(&[new_installer], &HashMap::new());
+        manifest.update_installers(&[new_installer.into()], &HashMap::new());
 
         assert_eq!(manifest.installers[0].scope, Some(Scope::Machine));
         manifest.normalize_installers(&DefaultLocaleManifest::default());
@@ -1144,7 +1201,7 @@ mod tests {
                 ..Installer::default()
             });
 
-        manifest.update_installers(&new_installers, &HashMap::new());
+        manifest.update_installers(&updates(&new_installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.installers.len(), 2);
@@ -1227,7 +1284,7 @@ mod tests {
             }
         }
 
-        manifest.update_installers(&new_installers, &HashMap::new());
+        manifest.update_installers(&updates(&new_installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.installers.len(), 4);
@@ -1309,7 +1366,7 @@ mod tests {
             }
         }
 
-        manifest.update_installers(&new_installers, &HashMap::new());
+        manifest.update_installers(&updates(&new_installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.installers.len(), 4);
@@ -1393,7 +1450,7 @@ mod tests {
             ..Installer::default()
         };
 
-        manifest.update_installers(from_ref(&new_installer), &HashMap::new());
+        manifest.update_installers(&updates(from_ref(&new_installer)), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.installers.len(), 2);
@@ -1426,7 +1483,7 @@ mod tests {
                     .unwrap(),
                 ..Installer::default()
             });
-        manifest.update_installers(&new_installers, &HashMap::new());
+        manifest.update_installers(&updates(&new_installers), &HashMap::new());
         let installers = manifest.installers;
 
         assert_eq!(installers.len(), 2);
@@ -1462,7 +1519,7 @@ mod tests {
         let candidates =
             HashMap::from([(new_installer.url.clone(), vec!["app-2/bin/app.EXE".into()])]);
 
-        manifest.update_installers(&[new_installer], &candidates);
+        manifest.update_installers(&[new_installer.into()], &candidates);
         let installers = manifest.installers;
 
         assert_eq!(installers.len(), 1);
@@ -1531,7 +1588,7 @@ mod tests {
                 ..Installer::default()
             });
 
-        manifest.update_installers(&new_installers, &HashMap::new());
+        manifest.update_installers(&updates(&new_installers), &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.r#type, Some(InstallerType::Zip));
@@ -1574,7 +1631,7 @@ mod tests {
             installers: previous_installers.into(),
             ..InstallerManifest::default()
         };
-        manifest.update_installers(&[new_installer], &HashMap::new());
+        manifest.update_installers(&[new_installer.into()], &HashMap::new());
         manifest.normalize_installers(&DefaultLocaleManifest::default());
 
         assert_eq!(manifest.scope, None);
@@ -1618,7 +1675,7 @@ mod tests {
             ..Installer::default()
         };
         assert_eq!(
-            merge_installer(previous_installer, new_installer, duplicate_url).scope,
+            merge_installer(previous_installer, new_installer.into(), duplicate_url).scope,
             expected_scope
         );
     }

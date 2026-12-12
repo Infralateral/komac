@@ -20,7 +20,7 @@ use zip::ZipArchive;
 
 use super::msix_family::utils::{get_install_location, hash_signature, read_manifest};
 use crate::{
-    analysis::{Installers, extensions::FileExtension as InstallerFileExtension},
+    analysis::{InstallerUpdate, Installers, extensions::FileExtension as InstallerFileExtension},
     traits::AsciiExt,
 };
 
@@ -172,7 +172,7 @@ impl Msix {
 }
 
 impl Installers for Msix {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         let is_appx = self
             .manifest
             .target_device_families()
@@ -181,7 +181,7 @@ impl Installers for Msix {
                 .appx_manifest
                 .contains_ignore_ascii_case(InstallerFileExtension::Msix.as_str());
 
-        vec![Installer {
+        let installer = Installer {
             platform: self
                 .manifest
                 .target_device_families()
@@ -232,7 +232,8 @@ impl Installers for Msix {
                 ),
             ),
             ..Installer::default()
-        }]
+        };
+        vec![installer.into()]
     }
 }
 

@@ -230,14 +230,14 @@ impl NewVersion {
                 && analyzer
                     .installers
                     .iter()
-                    .any(|installer| installer.r#type == Some(InstallerType::Exe))
+                    .any(|update| update.installer.r#type == Some(InstallerType::Exe))
             {
                 if confirm_prompt(&fl!(
                     "prompt-portable-exe",
                     file = analyzer.file_name.as_str()
                 ))? {
-                    for installer in &mut analyzer.installers {
-                        installer.r#type = Some(InstallerType::Portable);
+                    for update in &mut analyzer.installers {
+                        update.installer.r#type = Some(InstallerType::Portable);
                     }
                 }
                 silent = Some(required_prompt::<SilentSwitch, &str>(None, None)?);
@@ -249,7 +249,7 @@ impl NewVersion {
                 && analyzer
                     .installers
                     .iter()
-                    .any(|installer| installer.r#type == Some(InstallerType::Portable))
+                    .any(|update| update.installer.r#type == Some(InstallerType::Portable))
             {
                 custom = optional_prompt::<CustomSwitch, &str>(None, None)?;
             }
@@ -273,13 +273,14 @@ impl NewVersion {
                         .map_err(|error| handle_inquire_error(error).into())
                     })?;
                 }
-                for (installer, zip_installer) in
-                    analyzer.installers.iter_mut().zip(zip.installers.iter())
+                for (update, selected) in analyzer.installers.iter_mut().zip(zip.installers.iter())
                 {
-                    installer.nested_installer_type = zip_installer.nested_installer_type;
-                    installer
+                    update.installer.nested_installer_type =
+                        selected.installer.nested_installer_type;
+                    update
+                        .installer
                         .nested_installer_files
-                        .clone_from(&zip_installer.nested_installer_files);
+                        .clone_from(&selected.installer.nested_installer_files);
                 }
             }
             let switches = Switches::builder()
@@ -287,13 +288,13 @@ impl NewVersion {
                 .maybe_silent_with_progress(silent_with_progress)
                 .maybe_custom(custom)
                 .build();
-            let mut analyzer_installers = mem::take(&mut analyzer.installers);
-            if !switches.is_empty() {
-                for installer in &mut analyzer_installers {
+            for update in mem::take(&mut analyzer.installers) {
+                let mut installer = update.into_installer();
+                if !switches.is_empty() {
                     installer.switches = switches.clone();
                 }
+                installers.push(installer);
             }
-            installers.extend(analyzer_installers);
         }
         let default_locale = resolve_required(
             input.as_mut().and_then(|input| input.package_locale.take()),

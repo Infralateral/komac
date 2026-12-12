@@ -6,13 +6,13 @@ use std::{
 use camino::Utf8Path;
 use color_eyre::eyre::{Result, bail};
 use winget_types::{
-    installer::{Architecture, Installer, InstallerType},
+    installer::{Architecture, InstallerType},
     locale::{Copyright, PackageName, Publisher},
 };
 
 use super::{FontInfo, PeInfo};
 use crate::analysis::{
-    Installers,
+    InstallerUpdate, Installers,
     extensions::FileExtension,
     installers::{
         Exe, Font, Msi, Zip,
@@ -31,7 +31,7 @@ pub struct Analyzer<'reader, R: Read + Seek> {
     pub font_version: Option<String>,
     pub font_info: Option<FontInfo>,
     pub pe_info: Option<PeInfo>,
-    pub installers: Vec<Installer>,
+    pub installers: Vec<InstallerUpdate>,
     pub zip: Option<Zip<&'reader mut R>>,
 }
 
@@ -88,7 +88,7 @@ impl<'reader, R: Read + Seek> Analyzer<'reader, R> {
                 if !matched.is_empty() {
                     scoped_zip.installers = matched
                         .into_iter()
-                        .map(|analysis| analysis.installer)
+                        .map(|analysis| analysis.update)
                         .collect();
                 }
                 let installers = mem::take(&mut scoped_zip.installers);
@@ -153,7 +153,7 @@ impl<'reader, R: Read + Seek> Analyzer<'reader, R> {
 
     /// Consumes the [`Analyzer`], returning the inner installers.
     #[must_use]
-    pub fn into_installers(self) -> Vec<Installer> {
+    pub fn into_installers(self) -> Vec<InstallerUpdate> {
         self.installers
     }
 }

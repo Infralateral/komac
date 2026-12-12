@@ -12,13 +12,16 @@ use sevenz_rust2::{ArchiveReader, Password};
 use thiserror::Error;
 use tracing::{debug, warn};
 use winget_types::installer::{
-    AppsAndFeaturesEntry, ExpectedReturnCode, Installer, InstallerReturnCode, InstallerType,
-    ReturnCodes, ReturnResponse, Switches,
+    AppsAndFeaturesEntry, ExpectedReturnCode, InstallerReturnCode, InstallerType, ReturnCodes,
+    ReturnResponse, Switches,
 };
 use zerocopy::IntoBytes;
 
 use super::msi::Msi;
-use crate::{analysis::Installers, read::ReadBytesExt};
+use crate::{
+    analysis::{InstallerUpdate, Installers},
+    read::ReadBytesExt,
+};
 
 #[derive(Error, Debug)]
 pub enum AdvancedInstallerError {
@@ -102,11 +105,12 @@ impl AdvancedInstaller {
 }
 
 impl Installers for AdvancedInstaller {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         self.installers
             .iter()
             .map(|msi| {
-                let mut installer = msi.installers().into_iter().next().unwrap_or_default();
+                let mut update = msi.installers().swap_remove(0);
+                let installer = &mut update.installer;
                 installer.r#type = Some(InstallerType::AdvancedInstaller);
 
                 // https://www.advancedinstaller.com/user-guide/exe-setup-file.html#proprietary-command-line-switches-for-the-exe-setup
@@ -150,7 +154,7 @@ impl Installers for AdvancedInstaller {
                         .into();
                 }
 
-                installer
+                update
             })
             .collect()
     }

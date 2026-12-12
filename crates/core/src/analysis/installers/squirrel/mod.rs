@@ -21,7 +21,7 @@ use zip::ZipArchive;
 use super::pe::utils::machine_from_exe_reader;
 use crate::{
     analysis::{
-        Installers,
+        InstallerUpdate, Installers,
         installers::pe::{PE, resource::SectionReader},
     },
     traits::FromMachine,
@@ -138,7 +138,7 @@ impl Squirrel {
 }
 
 impl Installers for Squirrel {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         let nuspec = &self.nuspec;
 
         let switches = {
@@ -156,7 +156,7 @@ impl Installers for Squirrel {
             }
         };
 
-        vec![Installer {
+        let installer = Installer {
             architecture: self.architecture,
             r#type: Some(if self.is_velopack {
                 InstallerType::Velopack
@@ -177,6 +177,7 @@ impl Installers for Squirrel {
                 winget_types::PathBuf::from(format!(r"%LocalAppData%\{}", nuspec.id())),
             ),
             ..Installer::default()
-        }]
+        };
+        vec![installer.into()]
     }
 }

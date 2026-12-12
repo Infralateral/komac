@@ -8,7 +8,7 @@ use winget_types::installer::{Architecture, Installer, InstallerType};
 use super::{super::Installers, AdvancedInstaller, Burn, Nsis, Squirrel};
 use crate::{
     analysis::{
-        PeInfo,
+        InstallerUpdate, PeInfo,
         installers::{
             advanced::AdvancedInstallerError,
             burn::BurnError,
@@ -215,14 +215,14 @@ impl Exe {
 }
 
 impl Installers for Exe {
-    fn installers(&self) -> Vec<Installer> {
+    fn installers(&self) -> Vec<InstallerUpdate> {
         match &self.r#type {
             ExeType::AdvancedInstaller(advanced) => advanced.installers(),
             ExeType::Burn(burn) => burn.installers(),
             ExeType::Inno(inno) => inno.installers(),
             ExeType::Nsis(nsis) => nsis.installers(),
             ExeType::Squirrel(squirrel) => squirrel.installers(),
-            ExeType::Generic(installer) => vec![*installer.clone()],
+            ExeType::Generic(installer) => vec![(*installer.clone()).into()],
         }
     }
 }
