@@ -3,7 +3,9 @@ use std::{num::NonZeroUsize, sync::Arc};
 use color_eyre::eyre::WrapErr;
 use komac_core::{
     download::Downloader,
-    github::{client::GitHub, graphql::types::PullRequestState as GitHubPullRequestState},
+    github::{
+        Repository, client::GitHub, graphql::types::PullRequestState as GitHubPullRequestState,
+    },
 };
 use napi::Either;
 use napi_derive::napi;
@@ -13,7 +15,6 @@ use winget_types::{PackageIdentifier, PackageVersion};
 use super::{
     analyze_installer::{analyze_sources, parse_installer_inputs},
     error::{InvalidArgument, to_napi_error},
-    github_configuration,
     types::{
         AnalyzedArtifact, GitHubRelease, InstallerSource, KomacOptions, PullRequest,
         PullRequestQuery, UpdatePackageRequest, UpdatePackageResult,
@@ -21,18 +22,10 @@ use super::{
     update_version::update_package,
 };
 
-struct GitHubToken(SecretString);
-
-impl AsRef<SecretString> for GitHubToken {
-    fn as_ref(&self) -> &SecretString {
-        &self.0
-    }
-}
-
 /// Reusable Komac client.
 ///
 /// A client owns the HTTP connection pools used for GitHub requests and installer downloads.
-/// Create one client per process and share it across operations.
+/// Share a client across operations that use the same repository settings.
 #[napi]
 pub struct Komac {
     github: Option<GitHub>,
@@ -42,7 +35,7 @@ pub struct Komac {
 
 #[napi]
 impl Komac {
-    /// Create a reusable client. If omitted, `githubToken` falls back to `GITHUB_TOKEN`.
+    /// Create a reusable client.
     #[napi(constructor)]
     pub fn new(options: Option<KomacOptions>) -> napi::Result<Self> {
         let options = options.unwrap_or_default();
@@ -64,18 +57,32 @@ impl Komac {
             .map(Arc::new)
             .wrap_err("Failed to create installer downloader")
             .map_err(to_napi_error)?;
-        let github_token = options
+        let parse_repository = |value: String| {
+            value
+                .parse::<Repository>()
+                .map_err(|error| InvalidArgument(error.to_string()))
+        };
+        let repository = options
+            .repository
+            .map(parse_repository)
+            .transpose()?
+            .unwrap_or_default();
+        let fork_repository = options.fork_repository.map(parse_repository).transpose()?;
+        let github = options
             .github_token
-            .or_else(|| github_configuration::github_token().map(str::to_owned));
-        let github = github_token
             .map(|token| {
                 if token.trim().is_empty() {
                     return Err(InvalidArgument("githubToken must not be empty".into()).into());
                 }
-                let token = GitHubToken(SecretString::new(token.into_boxed_str()));
-                GitHub::new(&token)
-                    .wrap_err("Failed to create GitHub client")
-                    .map_err(to_napi_error)
+                let token = SecretString::new(token.into_boxed_str());
+                GitHub::configured(
+                    Some(&token),
+                    repository,
+                    options.github_ref.unwrap_or_else(|| "HEAD".to_owned()),
+                    fork_repository,
+                )
+                .wrap_err("Failed to create GitHub client")
+                .map_err(to_napi_error)
             })
             .transpose()?;
 

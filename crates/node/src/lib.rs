@@ -1,7 +1,6 @@
 mod analyze_installer;
 mod client;
 mod error;
-mod github_configuration;
 mod release_notes;
 mod types;
 mod update_version;

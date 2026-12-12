@@ -218,7 +218,7 @@ mod tests {
             }
             return Ok(());
         }
-        let reference = github_ref().to_owned();
+        let reference = github_ref();
         if reference != LOCAL_REF {
             assert!(!local_manifests_enabled(&reference));
             return Ok(());

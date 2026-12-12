@@ -5,9 +5,15 @@ use napi_derive::napi;
 #[napi(object)]
 #[derive(Default)]
 pub struct KomacOptions {
-    /// GitHub token used by repository operations. Defaults to `GITHUB_TOKEN`.
+    /// GitHub token used by repository operations.
     /// Installer analysis does not require a token.
     pub github_token: Option<String>,
+    /// Manifest repository in owner/name format. Defaults to microsoft/winget-pkgs.
+    pub repository: Option<String>,
+    /// Git ref for manifest reads. Defaults to HEAD.
+    pub github_ref: Option<String>,
+    /// Fork in owner/name format. Defaults to the authenticated user's fork with the upstream name.
+    pub fork_repository: Option<String>,
     /// Maximum number of installers downloaded or analyzed concurrently.
     /// Defaults to the number of available logical CPUs.
     pub download_concurrency: Option<u32>,

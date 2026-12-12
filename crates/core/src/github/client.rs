@@ -125,7 +125,7 @@ impl GitHub {
         Self::configured(
             token,
             upstream().clone(),
-            github_ref().to_owned(),
+            github_ref(),
             std::env::var("KOMAC_FORK_REPOSITORY")
                 .ok()
                 .map(|value| value.parse())
