@@ -14,7 +14,10 @@ mod terminal;
 mod token;
 mod update_notifier;
 
-use std::cell::LazyCell;
+use std::{
+    cell::LazyCell,
+    io::{IsTerminal, stderr},
+};
 
 use clap::{
     Parser,
@@ -28,7 +31,9 @@ use token::TokenManager;
 use tokio::runtime::Runtime;
 use tracing::{Level, metadata::LevelFilter};
 use tracing_indicatif::IndicatifLayer;
-use tracing_subscriber::{filter, layer::SubscriberExt, util::SubscriberInitExt};
+use tracing_subscriber::{
+    filter, fmt::writer::EitherWriter, layer::SubscriberExt, util::SubscriberInitExt,
+};
 use update_notifier::UpdateNotifier;
 
 use crate::i18n::fl;
@@ -63,7 +68,11 @@ fn main() -> Result<()> {
 }
 
 fn setup_logging() {
-    let indicatif_layer = IndicatifLayer::new();
+    // Redirected logs never display progress bars.
+    let indicatif_layer = stderr().is_terminal().then(IndicatifLayer::new);
+    let progress_writer = indicatif_layer
+        .as_ref()
+        .map(IndicatifLayer::get_stderr_writer);
     let targets = std::env::var("RUST_LOG")
         .ok()
         .and_then(|directives| directives.parse::<filter::Targets>().ok())
@@ -79,7 +88,10 @@ fn setup_logging() {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
-                .with_writer(indicatif_layer.get_stderr_writer())
+                .with_writer(move || match &progress_writer {
+                    Some(writer) => EitherWriter::A(writer.clone()),
+                    None => EitherWriter::B(stderr()),
+                })
                 .with_target(cfg!(debug_assertions))
                 .without_time(),
         )
