@@ -26,7 +26,7 @@ pub fn hash_signature<R: Read + Seek>(zip: &mut ZipArchive<R>) -> io::Result<Sha
 
 pub fn get_install_location(
     name: &str,
-    publisher: &str,
+    publisher_id: &PublisherId,
     version: &str,
     architecture: &str,
     resource_id: &str,
@@ -36,8 +36,7 @@ pub fn get_install_location(
     let mut path = Utf8PathBuf::from(RELATIVE_PROGRAM_FILES_64);
     path.push(WINDOWS_APPS);
     path.push(format!(
-        "{name}_{version}_{architecture}_{resource_id}_{}",
-        PublisherId::new(publisher)
+        "{name}_{version}_{architecture}_{resource_id}_{publisher_id}"
     ));
     path
 }

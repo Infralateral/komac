@@ -21,16 +21,17 @@ fn check_installer(compressed: &[u8]) {
     let entries = &installer.apps_and_features_entries;
     assert_eq!(entries.len(), 1);
     let entry = entries.iter().next().unwrap();
-    assert_eq!(entry.display_name(), Some("System fixture"));
-    assert_eq!(entry.publisher(), Some("From System"));
+    assert_eq!(entry.display_name.as_deref(), Some("System fixture"));
+    assert_eq!(entry.publisher.as_deref(), Some("From System"));
     assert_eq!(
         entry
-            .display_version()
+            .display_version
+            .as_ref()
             .map(std::string::ToString::to_string)
             .as_deref(),
         Some("1.2.3")
     );
-    assert_eq!(entry.product_code(), Some("SystemRegression"));
+    assert_eq!(entry.product_code.as_deref(), Some("SystemRegression"));
 }
 
 #[test]

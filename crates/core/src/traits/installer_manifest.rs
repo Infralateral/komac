@@ -99,7 +99,11 @@ impl InstallerManifestExt for InstallerManifest {
                         }
                     })
             })?;
-        let mut installer = inherit_installer_properties(previous.clone(), self);
+        let mut installer = previous.clone();
+        installer.r#type = installer.r#type.or(self.r#type);
+        installer.nested_installer_type = installer
+            .nested_installer_type
+            .or(self.nested_installer_type);
         if installer.r#type == Some(InstallerType::Zip) {
             let sibling_files = self
                 .installers
@@ -124,10 +128,9 @@ impl InstallerManifestExt for InstallerManifest {
     }
 
     fn inherit_manifest_properties(&self) -> impl Iterator<Item = Installer> + '_ {
-        self.installers
-            .iter()
-            .cloned()
-            .map(|installer| inherit_installer_properties(installer, self))
+        let mut manifest = self.clone();
+        manifest.flatten();
+        manifest.installers.into_iter()
     }
 
     fn update_installers(
@@ -135,6 +138,8 @@ impl InstallerManifestExt for InstallerManifest {
         new_installers: &[Installer],
         possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
     ) {
+        // The previous root release date does not apply to new downloads.
+        self.release_date = None;
         let previous_installers = self.inherit_manifest_properties().collect::<Vec<_>>();
 
         let url_counts = previous_installers
@@ -171,22 +176,13 @@ impl InstallerManifestExt for InstallerManifest {
 
                 installer
             })
-            .chain(
-                unmatched_installers
-                    .into_iter()
-                    .map(|installer| inherit_installer_properties(installer, self)),
-            )
+            .chain(unmatched_installers)
             .collect();
-        clear_root_installer_properties(self);
+        self.flatten();
     }
 
     fn normalize_installers(&mut self, default_locale: &DefaultLocaleManifest) {
-        self.installers = self
-            .installers
-            .iter()
-            .cloned()
-            .map(|installer| installer.inherit_from(self))
-            .collect();
+        self.flatten();
 
         let is_archive_or_portable = |installer: &Installer| {
             matches!(
@@ -203,7 +199,7 @@ impl InstallerManifestExt for InstallerManifest {
                     installer
                         .apps_and_features_entries
                         .iter()
-                        .filter_map(|entry| entry.product_code()),
+                        .filter_map(|entry| entry.product_code.as_deref()),
                 )
             })
             .map(str::to_owned)
@@ -243,7 +239,8 @@ impl InstallerManifestExt for InstallerManifest {
                         .into_iter()
                         .filter_map(|entry| {
                             entry
-                                .product_code()
+                                .product_code
+                                .as_deref()
                                 .filter(|code| !registered_product_codes.contains(*code))
                                 .map(|code| {
                                     AppsAndFeaturesEntry::builder().product_code(code).build()
@@ -252,8 +249,6 @@ impl InstallerManifestExt for InstallerManifest {
                         .collect();
             }
         }
-
-        clear_root_installer_properties(self);
 
         if self
             .installers
@@ -272,38 +267,6 @@ impl InstallerManifestExt for InstallerManifest {
         }
         // Optimization must follow all mutations because it sorts and deduplicates installers.
         self.optimize();
-    }
-}
-
-fn clear_root_installer_properties(manifest: &mut InstallerManifest) {
-    // Root installer properties have already been inherited by the entries above.
-    // Rebuild them from the merged installers during optimization so cleared values
-    // cannot survive as stale root defaults.
-    let InstallerManifest {
-        package_identifier,
-        package_version,
-        channel,
-        installers,
-        manifest_type,
-        manifest_version,
-        ..
-    } = mem::take(manifest);
-    *manifest = InstallerManifest {
-        package_identifier,
-        package_version,
-        channel,
-        installers,
-        manifest_type,
-        manifest_version,
-        ..InstallerManifest::default()
-    };
-}
-
-fn inherit_installer_properties(installer: Installer, manifest: &InstallerManifest) -> Installer {
-    Installer {
-        // The new downloads supply release dates, rather than the previous manifest root.
-        release_date: installer.release_date,
-        ..installer.inherit_from(manifest)
     }
 }
 
@@ -917,7 +880,8 @@ mod tests {
                         .iter()
                         .next()
                         .unwrap()
-                        .product_code(),
+                        .product_code
+                        .as_deref(),
                     Some("unique-zip-arp")
                 );
             } else {
@@ -950,7 +914,8 @@ mod tests {
                 .iter()
                 .next()
                 .unwrap()
-                .product_code(),
+                .product_code
+                .as_deref(),
             Some("zip-arp")
         );
     }

@@ -28,6 +28,7 @@ pub struct Msix {
     appx_manifest: String,
     pub signature_sha_256: Sha256String,
     pub manifest: Package,
+    package_family_name: PackageFamilyName,
 }
 
 const APPX_MANIFEST_XML: &str = "AppxManifest.xml";
@@ -160,6 +161,10 @@ impl Msix {
 
         Ok(Self {
             appx_manifest,
+            package_family_name: PackageFamilyName::new(
+                &manifest.identity.name,
+                &manifest.identity.publisher,
+            )?,
             signature_sha_256,
             manifest,
         })
@@ -204,21 +209,21 @@ impl Installers for Msix {
             } else {
                 Some(InstallerType::Msix)
             },
-            signature_sha_256: Some(self.signature_sha_256.clone()),
+            signature_sha_256: Some(self.signature_sha_256),
             upgrade_behavior: Some(UpgradeBehavior::Install),
             file_extensions: self
                 .manifest
                 .file_type_association
                 .supported_file_types
                 .clone(),
-            package_family_name: Some(self.manifest.package_family_name()),
+            package_family_name: Some(self.package_family_name),
             capabilities: self.manifest.capabilities.unrestricted.clone(),
             restricted_capabilities: self.manifest.capabilities.restricted.clone(),
             installation_metadata: InstallationMetadata::new_install_location(
                 winget_types::PathBuf::from(
                     get_install_location(
                         &self.manifest.identity.name,
-                        &self.manifest.identity.publisher,
+                        self.package_family_name.publisher_id(),
                         &self.manifest.identity.version,
                         &self.manifest.identity.processor_architecture,
                         &self.manifest.identity.resource_id,
@@ -242,12 +247,6 @@ pub struct Package {
 }
 
 impl Package {
-    #[must_use]
-    #[inline]
-    pub fn package_family_name(&self) -> PackageFamilyName {
-        PackageFamilyName::new(&self.identity.name, &self.identity.publisher)
-    }
-
     /// Returns an iterator of [`TargetDeviceFamily`].
     #[inline]
     pub fn target_device_families(&self) -> impl Iterator<Item = &TargetDeviceFamily> {

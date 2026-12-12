@@ -239,12 +239,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "base16ct"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
-
-[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4419,9 +4413,9 @@ checksum = "87951d615e539b79093477ecd12fd25e8870d41a7f842dfb76bbda747f971117"
 
 [[package]]
 name = "package-family-name"
-version = "3.0.0"
+version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cbdea4b26c3ae1459694aa1237ad5246dc46b9f8840a8401f6da26b8eefa8833"
+checksum = "111d6bf1865d1e58bdab7e7c08f9d015423556005444563d71ea9e487adaf218"
 dependencies = [
  "serde_core",
  "sha2 0.11.2",
@@ -7106,9 +7100,8 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winget-types"
 version = "0.6.0"
-source = "git+https://github.com/UnownPlain/winget-types.git?branch=anthelion#c4c4fbaad9a39e4e8cd413f9fc86884853f8f993"
+source = "git+https://github.com/UnownPlain/winget-types.git?branch=anthelion#75f22632230d9584a89b44e6b1c6b85e09a804f4"
 dependencies = [
- "base16ct",
  "bitflags 2.13.2",
  "bon",
  "camino",
@@ -7121,7 +7114,6 @@ dependencies = [
  "itertools 0.15.0",
  "jiff 0.2.46",
  "package-family-name",
- "percent-encoding",
  "regex",
  "serde",
  "serde-saphyr",

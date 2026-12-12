@@ -374,7 +374,7 @@ impl Installers for Nsis {
             self.literal_arp_entries
                 .iter()
                 .next()
-                .and_then(|entry| entry.product_code())
+                .and_then(|entry| entry.product_code.as_deref())
         });
         let detected_scope = self.registry.product_code_scope();
         let install_directory_scope = self
@@ -548,7 +548,8 @@ mod tests {
                 .iter()
                 .next()
                 .unwrap()
-                .display_name(),
+                .display_name
+                .as_deref(),
             None
         );
         nsis.registry.insert_value(
@@ -565,7 +566,8 @@ mod tests {
                 .iter()
                 .next()
                 .unwrap()
-                .display_name(),
+                .display_name
+                .as_deref(),
             Some("Executed App")
         );
     }
@@ -687,20 +689,20 @@ mod tests {
         assert_eq!(entries.len(), 2);
         let app = entries
             .iter()
-            .find(|entry| entry.display_name() == Some("Test App"))
+            .find(|entry| entry.display_name.as_deref() == Some("Test App"))
             .unwrap();
-        assert_eq!(app.publisher(), None);
+        assert_eq!(app.publisher.as_deref(), None);
         assert_eq!(
-            app.display_version().map(ToString::to_string),
+            app.display_version.as_ref().map(ToString::to_string),
             Some("1.2.3".to_owned())
         );
-        assert_eq!(app.product_code(), Some("Test.App"));
+        assert_eq!(app.product_code.as_deref(), Some("Test.App"));
         let other = entries
             .iter()
-            .find(|entry| entry.display_name() == Some("Other App"))
+            .find(|entry| entry.display_name.as_deref() == Some("Other App"))
             .unwrap();
-        assert_eq!(other.publisher(), Some("Other Publisher"));
-        assert_eq!(other.display_version(), None);
+        assert_eq!(other.publisher.as_deref(), Some("Other Publisher"));
+        assert_eq!(other.display_version.as_ref(), None);
     }
 
     #[test]

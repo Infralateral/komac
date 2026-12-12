@@ -98,7 +98,7 @@ impl Downloads {
                     }
                     debug!("{download}: {architecture:?}");
                     installer.url = download.url().inner().clone();
-                    installer.sha_256 = sha_256.clone();
+                    installer.sha_256 = *sha_256;
                     installer.release_date = *last_modified;
                 }
                 file_analyzer.file_name = mem::take(&mut download.file_name);
@@ -408,7 +408,8 @@ mod tests {
                     .iter()
                     .next()
                     .unwrap()
-                    .display_version()
+                    .display_version
+                    .as_ref()
                     .unwrap()
                     .as_str(),
                 version

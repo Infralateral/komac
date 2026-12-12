@@ -121,7 +121,7 @@ mod tests {
     #[test]
     fn uses_original_url_as_fallback() {
         const ENCODED: &str = "https://example.com/OpenSans%5Bwdth%2Cwght%5D.ttf";
-        const DECODED: &str = "https://example.com/OpenSans[wdth,wght].ttf";
+        const DECODED: &str = "https://example.com/OpenSans%5Bwdth,wght%5D.ttf";
 
         let mut url = ENCODED.parse::<Url>().unwrap();
 

@@ -145,11 +145,15 @@ mod tests {
     fn recovers_literal_identity_and_omits_dynamic_display_name() {
         let entries = read(&[write(0, 1, 2), write(0, 3, 4), write(0, 5, 6)]);
         let entry = entries.iter().next().unwrap();
-        assert_eq!(entry.product_code(), Some("Test.App"));
-        assert_eq!(entry.display_name(), None);
-        assert_eq!(entry.publisher(), Some("Bitwarden Inc."));
+        assert_eq!(entry.product_code.as_deref(), Some("Test.App"));
+        assert_eq!(entry.display_name.as_deref(), None);
+        assert_eq!(entry.publisher.as_deref(), Some("Bitwarden Inc."));
         assert_eq!(
-            entry.display_version().map(ToString::to_string).as_deref(),
+            entry
+                .display_version
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
             Some("2026.10.4")
         );
     }
@@ -164,8 +168,8 @@ mod tests {
                 write(0, 3, 4),
             ]);
             let entry = entries.iter().next().unwrap();
-            assert_eq!(entry.display_version(), None);
-            assert_eq!(entry.publisher(), Some("Bitwarden Inc."));
+            assert_eq!(entry.display_version.as_ref(), None);
+            assert_eq!(entry.publisher.as_deref(), Some("Bitwarden Inc."));
         }
     }
 

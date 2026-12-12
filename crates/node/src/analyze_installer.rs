@@ -287,7 +287,7 @@ fn analyze_download(
             installer.architecture = architecture;
         }
         installer.url = file.download.url().inner().clone();
-        installer.sha_256 = file.sha_256.clone();
+        installer.sha_256 = file.sha_256;
         installer.release_date = file.last_modified;
     }
 
@@ -359,13 +359,13 @@ impl From<MatchedInstaller> for AnalyzedInstaller {
                 .apps_and_features_entries
                 .into_iter()
                 .map(|entry| AppsAndFeaturesEntry {
-                    display_name: entry.display_name().map(str::to_owned),
-                    publisher: entry.publisher().map(str::to_owned),
-                    display_version: entry.display_version().map(ToString::to_string),
-                    product_code: entry.product_code().map(str::to_owned),
-                    upgrade_code: entry.upgrade_code().map(str::to_owned),
+                    display_name: entry.display_name.map(Into::into),
+                    publisher: entry.publisher.map(Into::into),
+                    display_version: entry.display_version.as_ref().map(ToString::to_string),
+                    product_code: entry.product_code,
+                    upgrade_code: entry.upgrade_code,
                     installer_type: entry
-                        .installer_type()
+                        .installer_type
                         .map(|installer_type| installer_type.to_string()),
                 })
                 .collect(),

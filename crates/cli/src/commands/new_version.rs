@@ -323,7 +323,9 @@ impl NewVersion {
                 check_prompt::<InstallModes>()?
             };
             if !non_interactive {
-                installer_manifest.success_codes = list_prompt::<InstallerSuccessCode>()?;
+                for code in list_prompt::<InstallerSuccessCode>()? {
+                    installer_manifest.return_codes.insert_success_code(code)?;
+                }
                 installer_manifest.upgrade_behavior = Some(radio_prompt::<UpgradeBehavior>()?);
                 installer_manifest.commands = list_prompt::<Command>()?;
                 installer_manifest.protocols = list_prompt::<Protocol>()?;

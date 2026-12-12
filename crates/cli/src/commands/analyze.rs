@@ -72,7 +72,7 @@ impl Analyze {
         let mut analyzer = Analyzer::new(&mut file, file_name, FontAnalysis::Full)?;
         if let Some(sha_256) = sha_256 {
             for installer in &mut analyzer.installers {
-                installer.sha_256 = sha_256.clone();
+                installer.sha_256 = sha_256;
             }
         }
         let yaml = match (

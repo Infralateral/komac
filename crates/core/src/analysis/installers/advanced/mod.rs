@@ -13,7 +13,7 @@ use thiserror::Error;
 use tracing::{debug, warn};
 use winget_types::installer::{
     AppsAndFeaturesEntry, ExpectedReturnCode, Installer, InstallerReturnCode, InstallerType,
-    ReturnResponse, Switches,
+    ReturnCodes, ReturnResponse, Switches,
 };
 use zerocopy::IntoBytes;
 
@@ -125,7 +125,8 @@ impl Installers for AdvancedInstaller {
                     .build();
 
                 // https://www.advancedinstaller.com/user-guide/exe-setup-file.html#return-code
-                installer.expected_return_codes = expected_return_codes().into();
+                installer.return_codes = ReturnCodes::try_new([], expected_return_codes())
+                    .expect("Advanced Installer return codes are unique");
 
                 // If the MSI is hidden, there's another ARP entry that shares some values
                 if msi
@@ -136,14 +137,14 @@ impl Installers for AdvancedInstaller {
                 {
                     let product_code = format!(
                         "{} {}",
-                        template.display_name().unwrap_or_default(),
-                        template.display_version().unwrap()
+                        template.display_name.as_deref().unwrap_or_default(),
+                        template.display_version.as_ref().unwrap()
                     );
                     installer.product_code = Some(product_code.clone());
                     installer.apps_and_features_entries = AppsAndFeaturesEntry::builder()
-                        .maybe_display_name(template.display_name())
-                        .maybe_display_version(template.display_version().cloned())
-                        .maybe_publisher(template.publisher())
+                        .maybe_display_name(template.display_name.as_deref())
+                        .maybe_display_version(template.display_version.clone())
+                        .maybe_publisher(template.publisher.as_deref())
                         .maybe_product_code(Some(product_code))
                         .build()
                         .into();

@@ -60,7 +60,7 @@ impl MsixBundle {
         }
 
         let package_family_name =
-            PackageFamilyName::new(bundle.identity.name(), bundle.identity.publisher());
+            PackageFamilyName::new(bundle.identity.name(), bundle.identity.publisher())?;
 
         Ok(Self {
             msix_files: bundle
@@ -98,8 +98,8 @@ impl Installers for MsixBundle {
         self.msix_files
             .iter()
             .map(|msix| Installer {
-                signature_sha_256: Some(self.signature_sha_256.clone()),
-                package_family_name: Some(self.package_family_name.clone()),
+                signature_sha_256: Some(self.signature_sha_256),
+                package_family_name: Some(self.package_family_name),
                 ..msix.installers().swap_remove(0)
             })
             .collect::<Vec<_>>()
