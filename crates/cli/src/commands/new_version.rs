@@ -275,6 +275,8 @@ impl NewVersion {
                 }
                 for (update, selected) in analyzer.installers.iter_mut().zip(zip.installers.iter())
                 {
+                    update.scope = selected.scope;
+                    update.elevation_requirement = selected.elevation_requirement;
                     update.installer.nested_installer_type =
                         selected.installer.nested_installer_type;
                     update
