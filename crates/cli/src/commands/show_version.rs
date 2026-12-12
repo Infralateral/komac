@@ -10,7 +10,6 @@ use crate::{
 
 #[expect(clippy::struct_excessive_bools)]
 #[derive(Parser)]
-#[command(about = fl!("command-show"))]
 pub struct ShowVersion {
     #[arg(value_name = "PACKAGE_IDENTIFIER", help = fl!("arg-package-identifier"))]
     package_identifier: PackageIdentifier,

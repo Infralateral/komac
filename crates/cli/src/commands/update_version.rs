@@ -43,7 +43,6 @@ use crate::{
 
 #[expect(clippy::struct_excessive_bools)]
 #[derive(Parser)]
-#[command(about = fl!("command-update"))]
 pub struct UpdateVersion {
     #[arg(value_name = "PACKAGE_IDENTIFIER", help = fl!("arg-identifier"))]
     identifier: PackageIdentifier,

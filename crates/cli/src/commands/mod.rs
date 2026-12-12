@@ -31,26 +31,49 @@ use remove_version::RemoveVersion;
 use show_version::ShowVersion;
 use submit::Submit;
 use sync_fork::SyncFork;
-use token::commands::{TokenArgs, TokenCommands};
+use token::commands::TokenCommands;
 use tokio::runtime::Runtime;
 use update_version::UpdateVersion;
 
+use crate::i18n::fl;
+
+// Keep descriptions and aliases on the variants so root help does not need to build every argument.
 #[derive(Subcommand)]
+#[command(defer = true)]
 pub enum Commands {
-    New(Box<NewVersion>),       // Comparatively large so boxed to store on the heap
-    NewLocale(Box<NewLocale>),  // Comparatively large so boxed to store on the heap
+    #[command(about = fl!("command-new"))]
+    New(Box<NewVersion>), // Comparatively large so boxed to store on the heap
+    /// Create a new locale manifest for an existing package version
+    #[command(visible_alias = "add-locale")]
+    NewLocale(Box<NewLocale>), // Comparatively large so boxed to store on the heap
+    #[command(about = fl!("command-update"))]
     Update(Box<UpdateVersion>), // Comparatively large so boxed to store on the heap
+    #[command(about = fl!("command-remove"), long_about = fl!("command-remove", "long"))]
     Remove(RemoveVersion),
+    /// Move all versions to a new package identifier
+    ///
+    /// Creates two independent pull requests per version: one adding the new identifier,
+    /// and one removing the old identifier.
     #[command(hide = true)]
     Move(MovePackage),
+    #[command(about = fl!("command-cleanup"), visible_alias = "clean")]
     Cleanup(Cleanup),
-    Token(TokenArgs),
+    #[command(subcommand)]
+    Token(TokenCommands),
+    #[command(about = fl!("command-list"), visible_alias = "list-versions")]
     List(ListVersions),
+    #[command(about = fl!("command-show"))]
     Show(ShowVersion),
+    #[command(about = fl!("command-sync"), visible_aliases = ["sync-fork", "merge-upstream"])]
     Sync(SyncFork),
+    #[command(about = fl!("command-complete"), long_about = fl!("command-complete", "long"), visible_alias = "autocomplete")]
     Complete(Complete),
+    /// Format `WinGet` manifests using Komac's canonical style
+    #[command(visible_alias = "fmt")]
     Format(Format),
+    #[command(about = fl!("command-analyze"), visible_alias = "analyse")]
     Analyze(Analyze),
+    #[command(alias = "rdv", hide = true)]
     RemoveDeadVersions(RemoveDeadVersions),
     Submit(Submit),
 }
@@ -64,7 +87,7 @@ impl Commands {
             Self::Cleanup(cleanup) => Box::pin(cleanup.run()),
             Self::Remove(remove_version) => Box::pin(remove_version.run()),
             Self::Move(move_package) => Box::pin(move_package.run()),
-            Self::Token(token_args) => match token_args.command {
+            Self::Token(command) => match command {
                 TokenCommands::Remove(remove_token) => return remove_token.run(),
                 TokenCommands::Update(update_token) => Box::pin(update_token.run()),
             },

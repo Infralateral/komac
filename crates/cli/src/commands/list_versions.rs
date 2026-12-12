@@ -8,8 +8,6 @@ use winget_types::PackageIdentifier;
 use crate::{github::client::GitHub, i18n::fl, token::TokenManager};
 
 #[derive(Parser)]
-#[command(about = fl!("command-list"))]
-#[clap(visible_alias = "list-versions")]
 pub struct ListVersions {
     #[arg()]
     package_identifier: PackageIdentifier,

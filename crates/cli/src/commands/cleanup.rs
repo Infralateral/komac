@@ -15,8 +15,6 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(about = fl!("command-cleanup"))]
-#[clap(visible_alias = "clean")]
 pub struct Cleanup {
     #[arg(long, help = fl!("arg-cleanup-only-merged"))]
     only_merged: bool,

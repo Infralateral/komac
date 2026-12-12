@@ -130,6 +130,17 @@ mod tests {
     use crate::traits::AsciiExt;
 
     #[test]
+    fn deferred_commands_preserve_completion_metadata() {
+        let mut command = Cli::command();
+        command.build();
+        let help = command.find_subcommand("help").unwrap();
+        let token = help.find_subcommand("token").unwrap();
+        assert!(token.find_subcommand("remove").is_some());
+        assert!(token.find_subcommand("update").is_some());
+        assert!(help.find_subcommand("move").unwrap().get_about().is_some());
+    }
+
+    #[test]
     fn github_token_env_values_are_hidden_in_help() {
         fn assert_github_token_env_is_hidden(command: &clap::Command) {
             for arg in command.get_arguments() {
@@ -151,7 +162,8 @@ mod tests {
             }
         }
 
-        let command = Cli::command();
+        let mut command = Cli::command();
+        command.build();
         assert_github_token_env_is_hidden(&command);
     }
 }

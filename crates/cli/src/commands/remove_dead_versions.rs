@@ -30,7 +30,6 @@ If you're reading this, feel free to use it, but please be mindful not to spam w
 with unnecessary pull requests.
 */
 #[derive(Parser)]
-#[clap(alias = "rdv", hide = true)]
 pub struct RemoveDeadVersions {
     #[arg(value_name = "PACKAGE_IDENTIFIER")]
     package_identifier: PackageIdentifier,

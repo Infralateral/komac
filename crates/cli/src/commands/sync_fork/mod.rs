@@ -34,8 +34,6 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(about = fl!("command-sync"))]
-#[clap(visible_aliases = ["sync-fork", "merge-upstream"])]
 pub struct SyncFork {
     #[arg(long, env = "KOMAC_FORK_REPOSITORY", value_name = "OWNER/NAME", help = fl!("arg-sync-fork"))]
     fork: Option<Repository>,

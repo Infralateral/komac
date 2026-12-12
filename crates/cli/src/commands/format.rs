@@ -22,9 +22,7 @@ use crate::{
 
 mod comments;
 
-/// Format `WinGet` manifests using Komac's canonical style
 #[derive(Parser)]
-#[clap(visible_alias = "fmt")]
 pub struct Format {
     /// Repository root, manifest subtree, version directory, or manifest file
     #[arg(default_value = ".", value_hint = clap::ValueHint::AnyPath)]

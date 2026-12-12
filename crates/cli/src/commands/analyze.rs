@@ -20,8 +20,6 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(about = fl!("command-analyze"))]
-#[clap(visible_alias = "analyse")]
 pub struct Analyze {
     #[arg(value_parser = is_valid_file, value_hint = clap::ValueHint::FilePath)]
     file_path: Utf8PathBuf,

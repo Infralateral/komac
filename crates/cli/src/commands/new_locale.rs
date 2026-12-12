@@ -38,10 +38,8 @@ use crate::{
     token::TokenManager,
 };
 
-/// Create a new locale manifest for an existing package version
 #[allow(clippy::struct_excessive_bools, reason = "CLI flags")]
 #[derive(Parser)]
-#[clap(visible_alias = "add-locale")]
 pub struct NewLocale {
     /// The package's unique identifier
     #[arg()]

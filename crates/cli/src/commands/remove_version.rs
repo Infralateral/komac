@@ -22,7 +22,6 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(about = fl!("command-remove"), long_about = fl!("command-remove", "long"))]
 #[expect(clippy::struct_excessive_bools, reason = "CLI flags")]
 pub struct RemoveVersion {
     #[arg(value_name = "PACKAGE_IDENTIFIER", help = fl!("arg-package-identifier"))]
