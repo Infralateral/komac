@@ -40,9 +40,6 @@ async fn main() -> Result<()> {
 
     setup_logging();
 
-    // Must come before parsing, as clap builds the help text then
-    i18n::init();
-
     let cli = Cli::parse();
 
     github::set_upstream(cli.repository);

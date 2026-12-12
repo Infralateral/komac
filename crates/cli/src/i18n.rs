@@ -20,26 +20,18 @@ const LANGUAGE_ENV: &str = "KOMAC_LANG";
 #[folder = "i18n"]
 struct Localizations;
 
-/// Starts out with only the en-US translations loaded, so messages can be looked up even if
-/// [`init`] hasn't been called, as in tests
+/// Language negotiation loads the fallback bundle alongside the selected translations.
+/// Tests use only the fallback so their messages are independent of the host locale.
 pub static LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
     let loader: FluentLanguageLoader = fluent_language_loader!();
-    loader
-        .load_fallback_language(&Localizations)
-        .expect("the en-US translations are embedded in the binary");
+    if cfg!(test) || i18n_embed::select(&loader, &Localizations, &requested_languages()).is_err() {
+        loader
+            .load_fallback_language(&Localizations)
+            .expect("the en-US translations are embedded in the binary");
+    }
     configure(&loader);
     loader
 });
-
-/// Loads the translations for the user's language.
-///
-/// This must run before the command line is parsed, as clap builds the help text then.
-pub fn init() {
-    // If this fails, the en-US translations stay loaded
-    if i18n_embed::select(&*LOADER, &Localizations, &requested_languages()).is_ok() {
-        configure(&LOADER);
-    }
-}
 
 /// Returns the languages to use in order of preference, starting with the one in `KOMAC_LANG`
 /// and followed by those set in the operating system
