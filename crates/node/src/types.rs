@@ -151,6 +151,8 @@ pub struct ReplacementSelection {
 /// Release notes fields to apply to the default locale manifest.
 #[napi(object)]
 pub struct ReleaseNotesInput {
+    /// Blank text suppresses automatic GitHub notes and discards the source URL.
+    /// Omit text to supply a standalone URL.
     pub text: Option<String>,
     pub url: Option<String>,
 }

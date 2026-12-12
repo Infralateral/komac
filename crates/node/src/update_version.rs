@@ -18,10 +18,24 @@ use super::{
     analyze_installer::{analyze_sources, first_non_empty, parse_installer_inputs},
     error::InvalidArgument,
     types::{
-        CreatedPullRequest, GeneratedManifest, ReplacementSelection, UpdatePackageRequest,
-        UpdatePackageResult, UpdatedPackage,
+        CreatedPullRequest, GeneratedManifest, ReleaseNotesInput, ReplacementSelection,
+        UpdatePackageRequest, UpdatePackageResult, UpdatedPackage,
     },
 };
+
+impl ReleaseNotesInput {
+    fn normalize(mut self) -> Self {
+        if self
+            .text
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            self.text = None;
+            self.url = None;
+        }
+        self
+    }
+}
 
 enum VersionSelector {
     Explicit(Box<PackageVersion>),
@@ -116,20 +130,18 @@ pub async fn update_package(
         .find(|source| source.url.host_str() == Some(GITHUB_HOST))
         .map(|source| source.url.clone().into_inner());
 
-    let suppress_github_release_notes = options
-        .release_notes
+    let notes = options.release_notes.map(ReleaseNotesInput::normalize);
+    let suppress_github_release_notes = notes
         .as_ref()
         .is_some_and(|notes| notes.text.is_none() && notes.url.is_none());
-    let release_notes_url: Option<ReleaseNotesUrl> = options
-        .release_notes
+    let release_notes_url: Option<ReleaseNotesUrl> = notes
         .as_ref()
         .and_then(|notes| notes.url.as_ref())
         .map(|url| url.parse())
         .transpose()
         .map_err(|e| InvalidArgument(format!("Invalid release notes URL: {e}")))?;
 
-    let release_notes: Option<ReleaseNotes> = options
-        .release_notes
+    let release_notes: Option<ReleaseNotes> = notes
         .and_then(|notes| notes.text)
         .map(ReleaseNotes::new)
         .transpose()
@@ -357,7 +369,22 @@ fn resolve_replace_version<'a>(
 #[cfg(test)]
 mod tests {
     use super::{VersionSelector, parse_replacement, parse_version_selector};
-    use crate::types::ReplacementSelection;
+    use crate::types::{ReleaseNotesInput, ReplacementSelection};
+
+    #[test]
+    fn blank_release_notes_discard_the_source_but_standalone_links_survive() {
+        let url = "https://example.org/changes";
+        for text in [None, Some(""), Some("  "), Some("Fixed a bug")] {
+            let notes = ReleaseNotesInput {
+                text: text.map(str::to_owned),
+                url: Some(url.to_owned()),
+            }
+            .normalize();
+            let blank = matches!(text, Some("" | "  "));
+            assert_eq!(notes.url.as_deref(), (!blank).then_some(url));
+            assert_eq!(notes.text.as_deref(), if blank { None } else { text });
+        }
+    }
 
     #[test]
     fn version_selection_requires_only_the_relevant_value() {
