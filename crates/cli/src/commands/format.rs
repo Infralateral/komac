@@ -8,16 +8,17 @@ use std::{
 use anstream::println;
 use clap::Parser;
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
-use serde::{Serialize, de::DeserializeOwned};
 use walkdir::WalkDir;
 use winget_types::{
-    Manifest, ManifestType, VersionManifest,
+    Manifest as WingetManifest, ManifestType, VersionManifest,
     installer::InstallerManifest,
     locale::{DefaultLocaleManifest, LocaleManifest},
-    utils::GenericManifest,
 };
 
-use crate::{github::utils::pull_request::convert_to_crlf, manifests::to_yaml_string};
+use crate::{
+    github::utils::pull_request::convert_to_crlf,
+    manifests::{manifest::Manifest, to_yaml_string},
+};
 
 mod comments;
 
@@ -134,21 +135,10 @@ fn format_file(path: &Path, check: bool) -> Result<bool> {
     let input =
         fs::read_to_string(path).wrap_err_with(|| format!("Failed to read {}", path.display()))?;
     let manifest_type = fast_manifest_type(&input)
-        .map_or_else(
-            || serde_saphyr::from_str::<GenericManifest>(&input).map(|manifest| manifest.r#type),
-            Ok,
-        )
+        .map_or_else(|| Manifest::parse_type(&input), Ok)
         .wrap_err_with(|| format!("Failed to read manifest type from {}", path.display()))?;
 
-    let output = match manifest_type {
-        ManifestType::Installer => format_manifest::<InstallerManifest>(&input, |manifest| {
-            manifest.installers.sort_unstable();
-        }),
-        ManifestType::DefaultLocale => format_manifest::<DefaultLocaleManifest>(&input, |_| {}),
-        ManifestType::Locale => format_manifest::<LocaleManifest>(&input, |_| {}),
-        ManifestType::Version => format_manifest::<VersionManifest>(&input, |_| {}),
-    }
-    .wrap_err_with(|| {
+    let output = format_manifest(&input, manifest_type).wrap_err_with(|| {
         format!(
             "Failed to format {manifest_type} manifest {}",
             path.display()
@@ -181,13 +171,19 @@ fn fast_manifest_type(input: &str) -> Option<ManifestType> {
     })
 }
 
-fn format_manifest<M>(input: &str, normalize: impl FnOnce(&mut M)) -> Result<String>
-where
-    M: Manifest + Serialize + DeserializeOwned,
-{
+fn format_manifest(input: &str, kind: ManifestType) -> Result<String> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let mut manifest: M = serde_saphyr::from_str(input)?;
-    normalize(&mut manifest);
+    let (schema, yaml) = match Manifest::from_yaml(input, kind)? {
+        Manifest::Installer(mut manifest) => {
+            manifest.installers.sort_unstable();
+            (InstallerManifest::SCHEMA, to_yaml_string(&manifest)?)
+        }
+        Manifest::DefaultLocale(manifest) => {
+            (DefaultLocaleManifest::SCHEMA, to_yaml_string(&manifest)?)
+        }
+        Manifest::Locale(manifest) => (LocaleManifest::SCHEMA, to_yaml_string(&manifest)?),
+        Manifest::Version(manifest) => (VersionManifest::SCHEMA, to_yaml_string(&manifest)?),
+    };
 
     let mut headers = input
         .lines()
@@ -221,16 +217,12 @@ where
         line.trim_start()
             .starts_with("# yaml-language-server: $schema=")
     }) {
-        let _ = writeln!(output, "# yaml-language-server: $schema={}", M::SCHEMA);
+        let _ = writeln!(output, "# yaml-language-server: $schema={schema}");
     }
     if !output.ends_with("\n\n") {
         output.push('\n');
     }
-    output.push_str(&comments::preserve(
-        input,
-        &to_yaml_string(&manifest)?,
-        headers.len(),
-    )?);
+    output.push_str(&comments::preserve(input, &yaml, headers.len())?);
 
     Ok(convert_to_crlf(&output).into_owned())
 }

@@ -11,10 +11,7 @@ use owo_colors::OwoColorize;
 use reqwest::{Client, StatusCode};
 use secrecy::SecretString;
 use tokio::{sync::mpsc, try_join};
-use winget_types::{
-    ManifestTypeWithLocale, PackageIdentifier, PackageVersion, installer::InstallerManifest,
-    url::DecodedUrl,
-};
+use winget_types::{PackageIdentifier, PackageVersion, url::DecodedUrl};
 
 use crate::{
     commands::utils::{RateLimit, SPINNER_SLOW_TICK_RATE},
@@ -185,12 +182,7 @@ impl RemoveDeadVersions {
                     ));
 
                     let installer_urls = github
-                        .get_manifest::<InstallerManifest>(
-                            package_identifier,
-                            &version,
-                            ManifestTypeWithLocale::Installer,
-                            font,
-                        )
+                        .get_installer_manifest(package_identifier, &version, font)
                         .await?
                         .installers
                         .into_iter()

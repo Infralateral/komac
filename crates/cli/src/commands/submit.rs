@@ -11,7 +11,7 @@ use owo_colors::OwoColorize;
 use secrecy::SecretString;
 use tracing::warn;
 use walkdir::WalkDir;
-use winget_types::{Manifest as WingetManifest, ManifestType, utils::GenericManifest};
+use winget_types::Manifest as WingetManifest;
 
 use crate::{
     commands::utils::{RateLimit, SPINNER_TICK_RATE, SubmitOption, check_package_type},
@@ -196,22 +196,7 @@ impl Submit {
 
     /// Reads a YAML file and deserializes it into the manifest type it declares.
     fn read_manifest(path: &Utf8PathBuf) -> Result<Manifest> {
-        // Read file to string so we can read it twice - once for the manifest type and
-        // second for the full manifest
-        let manifest = io::read_to_string(File::open(path)?)?;
-
-        // Deserialize the manifest into just the manifest type so that it can be determined
-        // which manifest to properly deserialize into
-        Ok(
-            match serde_saphyr::from_str::<GenericManifest>(&manifest)?.r#type {
-                ManifestType::Installer => Manifest::Installer(serde_saphyr::from_str(&manifest)?),
-                ManifestType::DefaultLocale => {
-                    Manifest::DefaultLocale(serde_saphyr::from_str(&manifest)?)
-                }
-                ManifestType::Locale => Manifest::Locale(serde_saphyr::from_str(&manifest)?),
-                ManifestType::Version => Manifest::Version(serde_saphyr::from_str(&manifest)?),
-            },
-        )
+        Ok(io::read_to_string(File::open(path)?)?.parse()?)
     }
 
     fn get_yaml_file_paths(&self) -> walkdir::Result<Vec<Utf8PathBuf>> {

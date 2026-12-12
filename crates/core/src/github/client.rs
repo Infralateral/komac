@@ -52,7 +52,7 @@ use crate::{
         },
     },
     http_headers::default_headers,
-    manifests::Manifests,
+    manifests::{Manifests, manifest::Manifest as YamlManifest},
     traits::FromHtml,
     update_state::UpdateState,
 };
@@ -169,6 +169,16 @@ impl GitHub {
             .await?
             .collect::<Vec<_>>();
 
+        Self::parse_manifests(identifier, &full_package_path, content)
+    }
+
+    // A synchronous helper keeps the typed YAML readers in core. Otherwise each
+    // caller can compile another copy as part of the get_manifests future.
+    fn parse_manifests(
+        identifier: &PackageIdentifier,
+        full_package_path: &PackagePath,
+        content: Vec<GitHubFile>,
+    ) -> Result<Manifests, GitHubError> {
         let version_manifest = content
             .iter()
             .find(|file| is_manifest_file::<VersionManifest>(&file.name, identifier, None))
@@ -208,7 +218,7 @@ impl GitHub {
         let installer_manifest = content
             .into_iter()
             .find(|file| is_manifest_file::<InstallerManifest>(&file.name, identifier, None))
-            .map(|file| serde_saphyr::from_str::<InstallerManifest>(&file.text))
+            .map(|file| YamlManifest::parse_installer(&file.text))
             .ok_or_else(|| GitHubError::ManifestNotFound {
                 r#type: ManifestType::Installer,
                 path: full_package_path.clone(),
@@ -259,6 +269,18 @@ impl GitHub {
             })
     }
 
+    pub async fn get_installer_manifest(
+        &self,
+        identifier: &PackageIdentifier,
+        version: &PackageVersion,
+        font: bool,
+    ) -> Result<InstallerManifest, GitHubError> {
+        let content = self
+            .get_manifest_content(identifier, version, ManifestTypeWithLocale::Installer, font)
+            .await?;
+        Ok(YamlManifest::parse_installer(&content)?)
+    }
+
     pub async fn get_manifest<T: Manifest + DeserializeOwned>(
         &self,
         identifier: &PackageIdentifier,
@@ -266,12 +288,22 @@ impl GitHub {
         manifest_type: ManifestTypeWithLocale,
         font: bool,
     ) -> Result<T, GitHubError> {
-        let path = PackagePath::new(identifier, Some(version), Some(&manifest_type), font);
         let content = self
-            .get_file_content(self.repository.owner(), self.repository.name(), &path)
+            .get_manifest_content(identifier, version, manifest_type, font)
             .await?;
-        let manifest = serde_saphyr::from_str::<T>(&content)?;
-        Ok(manifest)
+        Ok(serde_saphyr::from_str(&content)?)
+    }
+
+    async fn get_manifest_content(
+        &self,
+        identifier: &PackageIdentifier,
+        version: &PackageVersion,
+        manifest_type: ManifestTypeWithLocale,
+        font: bool,
+    ) -> Result<String, GitHubError> {
+        let path = PackagePath::new(identifier, Some(version), Some(&manifest_type), font);
+        self.get_file_content(self.repository.owner(), self.repository.name(), &path)
+            .await
     }
 
     pub async fn get_upstream(&self) -> Result<RepositoryData, GitHubError> {
