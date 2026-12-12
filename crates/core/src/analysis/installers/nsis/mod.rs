@@ -385,7 +385,7 @@ impl Installers for Nsis {
             (Some(detected_scope), Some(install_directory_scope))
                 if detected_scope != install_directory_scope =>
             {
-                Optional::None
+                Optional::Unset
             }
             (detected_scope, install_directory_scope) => {
                 detected_scope.or(install_directory_scope).into()
@@ -759,6 +759,6 @@ mod tests {
                 .installers()
                 .remove(0);
 
-        assert_eq!(installer.scope, Optional::None);
+        assert_eq!(installer.scope, Optional::Unset);
     }
 }
