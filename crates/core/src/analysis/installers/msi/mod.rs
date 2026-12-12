@@ -305,7 +305,7 @@ impl Installers for Msi {
 
         let scope = match self.find_scope() {
             // https://github.com/microsoft/winget-cli/issues/3011
-            Some(Scope::User) => Optional::None,
+            Some(Scope::User) => Optional::Unset,
             scope => scope.into(),
         };
         vec![installer.update(scope, None)]

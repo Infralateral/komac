@@ -130,12 +130,13 @@ mod tests {
         Sha256String,
         installer::{
             Architecture, Installer, InstallerType, NestedInstallerFiles, NestedInstallerType,
+            Scope,
         },
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     use super::*;
-    use crate::download::Download;
+    use crate::{analysis::Optional, download::Download};
 
     fn msi_with_properties(properties: &[(&str, &str)]) -> Result<Package<Cursor<Vec<u8>>>> {
         let mut msi = Package::create(PackageType::Installer, Cursor::new(Vec::new()))?;
@@ -163,6 +164,40 @@ mod tests {
             ],
         )?;
         Ok(msi)
+    }
+
+    #[rstest::rstest]
+    #[case::user(None, Optional::Unset, None)]
+    #[case::machine(Some("1"), Optional::Some(Scope::Machine), Some(Scope::Machine))]
+    #[case::unknown(Some("2"), Optional::None, Some(Scope::User))]
+    fn wix_scope_updates_previous_entry(
+        #[case] all_users: Option<&str>,
+        #[case] detected_scope: Optional<Scope>,
+        #[case] expected: Option<Scope>,
+    ) -> Result<()> {
+        let mut properties = vec![("WIXUI_INSTALLDIR", "INSTALLDIR")];
+        if let Some(value) = all_users {
+            properties.push(("ALLUSERS", value));
+        }
+        let mut file = msi_with_properties(&properties)?.into_inner()?;
+        file.rewind()?;
+        let mut analysis = Analyzer::new(&mut file, "app.msi", FontAnalysis::None)?;
+        assert_eq!(analysis.installers[0].scope, detected_scope);
+        let url = "https://example.com/app.msi".parse()?;
+        let mut manifest = InstallerManifest {
+            installers: vec![Installer {
+                r#type: Some(InstallerType::Wix),
+                scope: Some(Scope::User),
+                url,
+                ..Installer::default()
+            }],
+            ..InstallerManifest::default()
+        };
+        analysis.installers[0].installer.url = manifest.installers[0].url.clone();
+        manifest.update_installers(&analysis.installers, &HashMap::new());
+        assert_eq!(manifest.installers[0].r#type, Some(InstallerType::Wix));
+        assert_eq!(manifest.installers[0].scope, expected);
+        Ok(())
     }
 
     #[rstest::rstest]

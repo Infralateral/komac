@@ -253,9 +253,8 @@ impl Installers for Burn {
         let scope = match manifest.registration.scope() {
             WixBundleScope::Machine => Optional::Some(Scope::Machine),
             // https://github.com/microsoft/winget-cli/issues/3011
-            WixBundleScope::User
-            | WixBundleScope::MachineOrUser
-            | WixBundleScope::UserOrMachine => Optional::None,
+            WixBundleScope::User => Optional::Unset,
+            WixBundleScope::MachineOrUser | WixBundleScope::UserOrMachine => Optional::None,
         };
         vec![installer.update(scope, None)]
     }

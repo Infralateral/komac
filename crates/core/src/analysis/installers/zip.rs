@@ -443,6 +443,10 @@ mod tests {
         )])?);
 
         let analyzer = Analyzer::new(&mut reader, "gameinput.nupkg", FontAnalysis::None)?;
+        assert_eq!(
+            analyzer.installers[0].scope,
+            crate::analysis::Optional::Unset
+        );
         let installer = &analyzer.installers[0].installer;
         assert_eq!(installer.r#type, Some(InstallerType::Zip));
         assert_eq!(
