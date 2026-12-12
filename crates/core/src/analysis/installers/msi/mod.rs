@@ -2,7 +2,7 @@ mod directory_table;
 mod property_table;
 
 use std::{
-    io::{Error, ErrorKind, Read, Result, Seek},
+    io::{Error, ErrorKind, Result},
     str::SplitAsciiWhitespace,
 };
 
@@ -18,6 +18,7 @@ use winget_types::{
     },
 };
 
+use super::ReadSeek;
 use crate::{
     analysis::{
         InstallerExt, InstallerUpdate, Installers, Optional,
@@ -44,7 +45,7 @@ pub struct Msi {
 }
 
 impl Msi {
-    pub fn new<R: Read + Seek>(reader: R) -> Result<Self> {
+    pub fn new(reader: &mut dyn ReadSeek) -> Result<Self> {
         let mut msi = Package::open(reader)?;
 
         let architecture = match msi.summary_info().arch() {

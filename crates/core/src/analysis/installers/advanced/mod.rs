@@ -74,7 +74,7 @@ impl AdvancedInstaller {
                         debug!(seven_z_file = ?entry.name());
                         let mut buf = Vec::new();
                         if reader.read_to_end(&mut buf).is_ok()
-                            && let Ok(msi) = Msi::new(Cursor::new(buf))
+                            && let Ok(msi) = Msi::new(&mut Cursor::new(buf))
                         {
                             msi_files.push(msi);
                         }
@@ -88,7 +88,7 @@ impl AdvancedInstaller {
                     .iter()
                     .filter(|entry| entry.is_msi())
                     .filter_map(|msi_file| msi_file.read_file(&mut reader).ok())
-                    .filter_map(|msi_data| Msi::new(Cursor::new(msi_data)).ok())
+                    .filter_map(|msi_data| Msi::new(&mut Cursor::new(msi_data)).ok())
                     .collect()
             });
 

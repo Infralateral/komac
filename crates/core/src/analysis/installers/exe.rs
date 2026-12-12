@@ -1,11 +1,11 @@
-use std::io::{Cursor, Read, Seek};
+use std::io::Cursor;
 
 use color_eyre::Result;
 use inno::{Inno, InnoInner, error::InnoError};
 use tracing::warn;
 use winget_types::installer::{Architecture, Installer, InstallerType};
 
-use super::{super::Installers, AdvancedInstaller, Burn, Nsis, Squirrel};
+use super::{super::Installers, AdvancedInstaller, Burn, Nsis, ReadSeek, Squirrel};
 use crate::{
     analysis::{
         InstallerUpdate, PeInfo,
@@ -44,15 +44,15 @@ pub enum ExeType {
 }
 
 impl Exe {
-    pub fn new<R: Read + Seek>(
-        reader: R,
+    pub fn new(
+        reader: &mut dyn ReadSeek,
         target_architecture: Option<Architecture>,
     ) -> Result<Self> {
         Self::new_at_depth(reader, 0, target_architecture)
     }
 
-    fn new_at_depth<R: Read + Seek>(
-        mut reader: R,
+    fn new_at_depth(
+        mut reader: &mut dyn ReadSeek,
         depth: usize,
         target_architecture: Option<Architecture>,
     ) -> Result<Self> {
@@ -171,7 +171,7 @@ impl Exe {
         {
             setup_archive = true;
             let mut inner = Self::new_at_depth(
-                Cursor::new(setup.data),
+                &mut Cursor::new(setup.data),
                 depth + 1,
                 target_architecture.or(setup.architecture),
             )?;

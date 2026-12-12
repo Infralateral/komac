@@ -20,3 +20,7 @@ pub use msi::Msi;
 pub use nsis::Nsis;
 pub use squirrel::Squirrel;
 pub use zip::Zip;
+
+// Share parser code across standalone files, embedded resources and in-memory payloads.
+pub(crate) trait ReadSeek: std::io::Read + std::io::Seek {}
+impl<R: std::io::Read + std::io::Seek> ReadSeek for R {}

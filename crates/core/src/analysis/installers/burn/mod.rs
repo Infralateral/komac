@@ -94,8 +94,8 @@ impl Burn {
 
             // Installers built with the Java Development Kit embed an MSI resource
             reader.seek(SeekFrom::Start(msi_offset.into()))?;
-            let msi_reader = reader.take(msi_data_entry.size().into());
-            let msi = Msi::new(msi_reader)?;
+            let mut msi_reader = reader.take(msi_data_entry.size().into());
+            let msi = Msi::new(&mut msi_reader)?;
             return Ok(Self {
                 architecture: msi.architecture,
                 manifest: None,
