@@ -8,6 +8,7 @@ mod cache;
 mod notice;
 
 use std::{
+    cell::LazyCell,
     env,
     io::{IsTerminal, stderr},
     time::Duration,
@@ -18,7 +19,7 @@ use color_eyre::eyre::Result;
 use jiff::Timestamp;
 use komac_core::build_info;
 use secrecy::SecretString;
-use tokio::task::JoinHandle;
+use tokio::{runtime::Runtime, task::JoinHandle};
 use tracing::debug;
 
 use self::{
@@ -38,31 +39,26 @@ const DISABLE_ENV: &str = "KOMAC_NO_UPDATE_NOTIFIER";
 const GRACE_PERIOD: Duration = Duration::from_secs(1);
 
 /// A background check for a newer Komac release.
-pub struct UpdateNotifier(Option<JoinHandle<Result<CachedRelease>>>);
+pub struct UpdateNotifier(JoinHandle<Result<CachedRelease>>);
 
 impl UpdateNotifier {
     /// Starts checking for a newer release in the background, unless update
     /// notifications are disabled or unsuitable for `command`.
-    pub fn start(command: &Commands) -> Self {
+    pub fn start(command: &Commands, runtime: &LazyCell<Runtime>) -> Option<Self> {
         if !is_enabled(command) {
-            return Self(None);
+            return None;
         }
-        let repository = build_info::REPOSITORY.and_then(|name| name.parse::<Repository>().ok());
-        Self(
-            repository
-                .map(|repository| tokio::spawn(async move { latest_release(&repository).await })),
-        )
+        let repository = build_info::REPOSITORY?.parse::<Repository>().ok()?;
+        Some(Self(
+            runtime.spawn(async move { latest_release(&repository).await }),
+        ))
     }
 
     /// Waits briefly for the check to finish and prints a notice if a newer
     /// release is available. Failures are logged at debug level only, so they
     /// never affect the command's outcome.
     pub async fn finish(self) {
-        let Some(handle) = self.0 else {
-            return;
-        };
-
-        let release = match tokio::time::timeout(GRACE_PERIOD, handle).await {
+        let release = match tokio::time::timeout(GRACE_PERIOD, self.0).await {
             Ok(Ok(Ok(release))) => release,
             Ok(Ok(Err(error))) => return debug!("Update check failed: {error}"),
             Ok(Err(error)) => return debug!("Update check task failed: {error}"),

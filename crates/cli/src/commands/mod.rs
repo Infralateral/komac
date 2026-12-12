@@ -15,7 +15,7 @@ pub mod token;
 pub mod update_version;
 pub mod utils;
 
-use std::{future::Future, pin::Pin};
+use std::{cell::LazyCell, future::Future, pin::Pin};
 
 use analyze::Analyze;
 use clap::Subcommand;
@@ -32,6 +32,7 @@ use show_version::ShowVersion;
 use submit::Submit;
 use sync_fork::SyncFork;
 use token::commands::{TokenArgs, TokenCommands};
+use tokio::runtime::Runtime;
 use update_version::UpdateVersion;
 
 #[derive(Subcommand)]
@@ -55,8 +56,8 @@ pub enum Commands {
 }
 
 impl Commands {
-    pub fn run(self) -> Pin<Box<dyn Future<Output = color_eyre::Result<()>>>> {
-        match self {
+    pub fn run(self, runtime: &LazyCell<Runtime>) -> color_eyre::Result<()> {
+        let command: Pin<Box<dyn Future<Output = color_eyre::Result<()>>>> = match self {
             Self::New(new_version) => Box::pin(new_version.run()),
             Self::NewLocale(new_locale) => Box::pin(new_locale.run()),
             Self::Update(update_version) => Box::pin(update_version.run()),
@@ -64,17 +65,18 @@ impl Commands {
             Self::Remove(remove_version) => Box::pin(remove_version.run()),
             Self::Move(move_package) => Box::pin(move_package.run()),
             Self::Token(token_args) => match token_args.command {
-                TokenCommands::Remove(remove_token) => Box::pin(async move { remove_token.run() }),
+                TokenCommands::Remove(remove_token) => return remove_token.run(),
                 TokenCommands::Update(update_token) => Box::pin(update_token.run()),
             },
             Self::List(list_versions) => Box::pin(list_versions.run()),
             Self::Show(show_version) => Box::pin(show_version.run()),
             Self::Sync(sync_fork) => Box::pin(sync_fork.run()),
-            Self::Complete(complete) => Box::pin(async move { complete.run() }),
-            Self::Format(format) => Box::pin(async move { format.run() }),
-            Self::Analyze(analyse) => Box::pin(async move { analyse.run() }),
+            Self::Complete(complete) => return complete.run(),
+            Self::Format(format) => return format.run(),
+            Self::Analyze(analyse) => return analyse.run(),
             Self::RemoveDeadVersions(remove_dead_versions) => Box::pin(remove_dead_versions.run()),
             Self::Submit(submit) => Box::pin(submit.run()),
-        }
+        };
+        runtime.block_on(command)
     }
 }

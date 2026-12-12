@@ -14,6 +14,8 @@ mod terminal;
 mod token;
 mod update_notifier;
 
+use std::cell::LazyCell;
+
 use clap::{
     Parser,
     builder::styling::{AnsiColor, Effects, Styles},
@@ -23,6 +25,7 @@ use commands::Commands;
 use github::Repository;
 use komac_core::{analysis, build_info, download, http_headers, manifests, traits};
 use token::TokenManager;
+use tokio::runtime::Runtime;
 use tracing::{Level, metadata::LevelFilter};
 use tracing_indicatif::IndicatifLayer;
 use tracing_subscriber::{filter, layer::SubscriberExt, util::SubscriberInitExt};
@@ -32,8 +35,7 @@ use crate::i18n::fl;
 
 const KOMAC_NAME: &str = env!("CARGO_BIN_NAME");
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     color_eyre::config::HookBuilder::default()
         .display_env_section(false)
         .install()?;
@@ -44,13 +46,18 @@ async fn main() -> Result<()> {
 
     github::set_upstream(cli.repository);
 
-    let update_notifier = UpdateNotifier::start(&cli.command);
+    // Only network commands and background update checks need Tokio workers.
+    let runtime: LazyCell<Runtime> =
+        LazyCell::new(|| Runtime::new().expect("failed to start Tokio runtime"));
+    let update_notifier = UpdateNotifier::start(&cli.command, &runtime);
 
-    cli.command.run().await.map_err(github::localize_error)?;
+    cli.command.run(&runtime).map_err(github::localize_error)?;
 
     TokenManager::unset_default_store();
 
-    update_notifier.finish().await;
+    if let Some(notifier) = update_notifier {
+        runtime.block_on(notifier.finish());
+    }
 
     Ok(())
 }
