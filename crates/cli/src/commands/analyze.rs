@@ -132,7 +132,7 @@ struct AnalyzeFontOutput<'a> {
 
 fn sha256_digest<R: Read>(mut reader: R) -> io::Result<Output<Sha256>> {
     let mut digest = Sha256::new();
-    let mut buffer = [0; 1 << 13];
+    let mut buffer = vec![0; 64 * 1024];
 
     loop {
         let count = reader.read(&mut buffer)?;
