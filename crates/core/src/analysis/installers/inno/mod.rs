@@ -18,7 +18,7 @@ use super::utils::{
     RELATIVE_PROGRAM_DATA, RELATIVE_PROGRAM_FILES_32, RELATIVE_PROGRAM_FILES_64,
     RELATIVE_SYSTEM_DRIVE, RELATIVE_SYSTEM_ROOT, RELATIVE_WINDOWS_DIR,
 };
-use crate::analysis::{InstallerUpdate, Installers};
+use crate::analysis::{InstallerExt, InstallerUpdate, Installers, Optional};
 
 const CODE: &str = "{code:";
 
@@ -86,7 +86,6 @@ impl Installers for InnoInner {
             }),
             architecture: WingetArchitecture::from_inno(self.header().architectures_allowed()),
             r#type: Some(InstallerType::Inno),
-            scope,
             url: DecodedUrl::default(),
             sha_256: Sha256String::default(),
             unsupported_os_architectures: UnsupportedOSArchitecture::from_inno(
@@ -107,31 +106,24 @@ impl Installers for InnoInner {
                 AppsAndFeaturesEntries::new()
             },
             product_code,
-            elevation_requirement: self
-                .header()
-                .privileges_required()
-                .to_elevation_requirement(self.header().privileges_required_overrides_allowed()),
             installation_metadata: InstallationMetadata::new_install_location(
                 install_dir.map(winget_types::PathBuf::from),
             ),
             ..Installer::default()
         };
 
-        if self
+        let overrides = self.header().privileges_required_overrides_allowed();
+        let elevation_requirement = self
             .header()
-            .privileges_required_overrides_allowed()
-            .is_empty()
-        {
-            vec![installer.into()]
+            .privileges_required()
+            .to_elevation_requirement(overrides);
+        let Some(scope) = scope else {
+            return vec![installer.update(Optional::Unset, elevation_requirement)];
+        };
+        if overrides.is_empty() {
+            vec![installer.update(scope, elevation_requirement)]
         } else {
-            let Some(scope) = scope else {
-                return vec![installer.into()];
-            };
-
-            let has_scope_switch = self
-                .header()
-                .privileges_required_overrides_allowed()
-                .contains(PrivilegesRequiredOverrides::COMMAND_LINE);
+            let has_scope_switch = overrides.contains(PrivilegesRequiredOverrides::COMMAND_LINE);
 
             let override_scope = match scope {
                 Scope::Machine => Scope::User,
@@ -148,7 +140,6 @@ impl Installers for InnoInner {
                 .build();
 
             let override_installer = Installer {
-                scope: Some(override_scope),
                 switches: Switches::builder()
                     .maybe_custom(has_scope_switch.then_some(override_switch))
                     .build(),
@@ -164,7 +155,10 @@ impl Installers for InnoInner {
                 ..installer.clone()
             };
 
-            vec![installer.into(), override_installer.into()]
+            vec![
+                installer.update(scope, elevation_requirement),
+                override_installer.update(override_scope, elevation_requirement),
+            ]
         }
     }
 }
@@ -173,7 +167,7 @@ trait PrivilegeLevelExt {
     fn to_elevation_requirement(
         &self,
         overrides: PrivilegesRequiredOverrides,
-    ) -> Option<ElevationRequirement>;
+    ) -> Optional<ElevationRequirement>;
 
     fn to_scope(&self) -> Option<Scope>;
 }
@@ -182,11 +176,10 @@ impl PrivilegeLevelExt for inno::header::PrivilegeLevel {
     fn to_elevation_requirement(
         &self,
         overrides: PrivilegesRequiredOverrides,
-    ) -> Option<ElevationRequirement> {
+    ) -> Optional<ElevationRequirement> {
         match self {
-            Self::None | Self::PowerUser | Self::Admin => Some(ElevationRequirement::ElevatesSelf),
-            Self::Lowest if !overrides.is_empty() => Some(ElevationRequirement::ElevatesSelf),
-            Self::Lowest => None,
+            Self::Lowest if overrides.is_empty() => Optional::Unset,
+            _ => Optional::Some(ElevationRequirement::ElevatesSelf),
         }
     }
 
@@ -343,4 +336,24 @@ pub fn to_relative_install_dir(mut install_dir: String, scope: Scope) -> String 
     }
 
     install_dir
+}
+
+#[cfg(test)]
+mod tests {
+    use inno::header::PrivilegeLevel;
+
+    use super::*;
+
+    #[test]
+    fn lowest_privileges_clear_elevation_only_when_overrides_are_disabled() {
+        assert_eq!(
+            PrivilegeLevel::Lowest.to_elevation_requirement(PrivilegesRequiredOverrides::empty()),
+            Optional::Unset
+        );
+        assert_eq!(
+            PrivilegeLevel::Lowest
+                .to_elevation_requirement(PrivilegesRequiredOverrides::COMMAND_LINE),
+            Optional::Some(ElevationRequirement::ElevatesSelf)
+        );
+    }
 }
