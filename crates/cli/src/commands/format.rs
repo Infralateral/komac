@@ -106,26 +106,36 @@ fn format_paths(paths: &[PathBuf], check: bool) -> Result<usize> {
     let worker_count = thread::available_parallelism()
         .map_or(1, usize::from)
         .min(paths.len());
+    // On musl, starting more than eight workers for small batches costs more
+    // than the parallelism saves. Let larger trees use all available CPUs.
+    #[cfg(target_env = "musl")]
+    let worker_count = worker_count.min(paths.len().div_ceil(64).max(8));
     let chunk_size = paths.len().div_ceil(worker_count);
 
+    let format_chunk = |chunk: &[PathBuf]| {
+        chunk.iter().try_fold(0, |formatted, path| {
+            format_file(path, check).map(|changed| formatted + usize::from(changed))
+        })
+    };
+    let (first, rest) = paths.split_at(chunk_size);
+    if rest.is_empty() {
+        return format_chunk(first);
+    }
+
     thread::scope(|scope| {
-        let workers = paths
+        let workers = rest
             .chunks(chunk_size)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk.iter().try_fold(0, |formatted, path| {
-                        format_file(path, check).map(|changed| formatted + usize::from(changed))
-                    })
-                })
-            })
+            .map(|chunk| scope.spawn(move || format_chunk(chunk)))
             .collect::<Vec<_>>();
 
-        workers.into_iter().try_fold(0, |formatted, worker| {
-            let worker_formatted = worker
-                .join()
-                .map_err(|_| eyre!("Manifest formatter worker panicked"))??;
-            Ok(formatted + worker_formatted)
-        })
+        workers
+            .into_iter()
+            .try_fold(format_chunk(first)?, |formatted, worker| {
+                let worker_formatted = worker
+                    .join()
+                    .map_err(|_| eyre!("Manifest formatter worker panicked"))??;
+                Ok(formatted + worker_formatted)
+            })
     })
 }
 
