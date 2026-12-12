@@ -10,6 +10,7 @@ use i18n_embed::{
     DesktopLanguageRequester, LanguageLoader,
     fluent::{FluentLanguageLoader, fluent_language_loader},
 };
+use icu_locale::{LocaleExpander, langid};
 use rust_embed::RustEmbed;
 use unic_langid::LanguageIdentifier;
 
@@ -41,7 +42,30 @@ fn requested_languages() -> Vec<LanguageIdentifier> {
         .and_then(|language| language.parse::<LanguageIdentifier>().ok())
         .into_iter()
         .chain(DesktopLanguageRequester::requested_languages())
+        .map(translation_locale)
         .collect()
+}
+
+/// Chinese is the only bundled language with multiple regional translations.
+/// Respect an exact region first. Otherwise infer the script from the requested
+/// region, then the translation region from that script (e.g. HK → Hant → TW).
+fn translation_locale(mut requested: LanguageIdentifier) -> LanguageIdentifier {
+    if requested.language != "zh"
+        || requested
+            .region
+            .is_some_and(|region| matches!(region.as_str(), "CN" | "TW"))
+    {
+        return requested;
+    }
+    let expander = LocaleExpander::new_common();
+    let mut locale = langid!("zh");
+    locale.script = requested.script.and_then(|s| s.as_str().parse().ok());
+    locale.region = requested.region.and_then(|r| r.as_str().parse().ok());
+    expander.maximize(&mut locale);
+    locale.region = None;
+    expander.maximize(&mut locale);
+    requested.region = locale.region.and_then(|r| r.as_str().parse().ok());
+    requested
 }
 
 /// Configures the bundles, which are recreated each time languages are loaded
@@ -85,7 +109,7 @@ mod tests {
     use rstest::rstest;
     use unic_langid::LanguageIdentifier;
 
-    use super::Localizations;
+    use super::{Localizations, translation_locale};
 
     const EN_US: &str = "en-US/komac.ftl";
 
@@ -203,7 +227,7 @@ mod tests {
     }
 
     /// Chinese is chosen however the operating system names it: Windows uses `zh-CN`, macOS
-    /// `zh-Hans-CN` and Linux `zh_CN`. Fluent adds the likely script to regions without their own
+    /// `zh-Hans-CN` and Linux `zh_CN`. ICU adds the likely script to regions without their own
     /// translation, so Hong Kong and Macau get Traditional Chinese and Singapore gets Simplified
     /// Chinese, as does Chinese with no script or region.
     #[rstest]
@@ -218,11 +242,16 @@ mod tests {
     #[case("zh-HK", "zh-TW")]
     #[case("zh-Hant-HK", "zh-TW")]
     #[case("zh-MO", "zh-TW")]
+    #[case("zh-Hans-HK", "zh-CN")]
+    #[case("zh-Hant-SG", "zh-TW")]
+    #[case("zh-Hant-CN", "zh-CN")]
     #[case("en-GB", "en-US")]
     #[case("de-DE", "en-US")]
     fn language_negotiation(#[case] requested: &str, #[case] expected: &str) {
         let loader: FluentLanguageLoader = fluent_language_loader!();
-        let requested = [requested.parse::<LanguageIdentifier>().unwrap()];
+        let requested = [translation_locale(
+            requested.parse::<LanguageIdentifier>().unwrap(),
+        )];
 
         let selected = i18n_embed::select(&loader, &Localizations, &requested).unwrap();
 
