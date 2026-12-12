@@ -65,8 +65,6 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-indicatif = "0.3.14"
 tracing-subscriber = "0.3.23"
-tree-sitter-highlight = "0.27.2"
-tree-sitter-yaml = "0.7.2"
 unic-langid = { version = "0.9.6", features = ["likelysubtags"] }
 url.workspace = true
 walkdir = "2.5.1"
