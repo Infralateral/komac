@@ -81,7 +81,7 @@ impl From<Installer> for InstallerUpdate {
 impl InstallerUpdate {
     pub fn apply_overrides(&mut self, overrides: &InstallerOverrides) {
         self.overrides = overrides.clone();
-        overrides.apply(&mut self.installer);
+        overrides.apply_before_inheritance(&mut self.installer);
         if overrides.contains("Scope") {
             self.scope = self
                 .installer
@@ -100,7 +100,10 @@ impl InstallerUpdate {
 
     #[must_use]
     pub fn into_installer(self) -> Installer {
-        self.resolve(None, None)
+        let overrides = self.overrides.clone();
+        let mut installer = self.resolve(None, None);
+        overrides.apply_objects(&mut installer);
+        installer
     }
 
     pub(crate) fn resolve(
@@ -110,7 +113,7 @@ impl InstallerUpdate {
     ) -> Installer {
         self.installer.scope = self.scope.resolve(scope);
         self.installer.elevation_requirement = self.elevation_requirement.resolve(elevation);
-        self.overrides.apply(&mut self.installer);
+        self.overrides.apply_before_inheritance(&mut self.installer);
         self.installer
     }
 }

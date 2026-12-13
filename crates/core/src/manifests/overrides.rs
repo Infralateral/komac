@@ -1,7 +1,11 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    sync::Arc,
+};
 
 use compact_str::CompactString;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use winget_types::{
     Version,
@@ -18,6 +22,46 @@ struct Patch {
     fields: BTreeSet<&'static str>,
     values: Installer,
     entries: Vec<EntryPatch>,
+    objects: BTreeMap<&'static str, ObjectFields>,
+}
+
+#[derive(Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
+struct ObjectFields {
+    supplied: BTreeSet<&'static str>,
+    cleared: BTreeSet<&'static str>,
+}
+
+impl ObjectFields {
+    fn parse(
+        name: &str,
+        allowed: &'static [&'static str],
+        value: &mut Value,
+    ) -> Result<Self, String> {
+        if value.is_null() {
+            *value = Value::Object(Map::new());
+            let all = allowed.iter().copied().collect::<BTreeSet<_>>();
+            return Ok(Self {
+                supplied: all.clone(),
+                cleared: all,
+            });
+        }
+        let map = value
+            .as_object()
+            .ok_or_else(|| format!("Invalid {name}: expected an object or null"))?;
+        let mut fields = Self::default();
+        for (key, value) in map {
+            let field = allowed
+                .iter()
+                .copied()
+                .find(|&field| field == key)
+                .ok_or_else(|| format!("Unknown {name} field {key:?}"))?;
+            fields.supplied.insert(field);
+            if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+                fields.cleared.insert(field);
+            }
+        }
+        Ok(fields)
+    }
 }
 
 /// An omitted field inherits its value. An explicit null removes it.
@@ -54,11 +98,9 @@ macro_rules! installer_override_fields {
             "NestedInstallerFiles" => nested_installer_files: Vec<NestedInstallerFile>,
             "InstallerUrl" => url: String,
             "InstallModes" => install_modes: Vec<InstallMode>,
-            "InstallerSwitches" => switches: InstallerSwitches,
             "Commands" => commands: Vec<String>,
             "Protocols" => protocols: Vec<String>,
             "FileExtensions" => file_extensions: Vec<String>,
-            "Dependencies" => dependencies: Dependencies,
             "Capabilities" => capabilities: Vec<String>,
             "RestrictedCapabilities" => restricted_capabilities: Vec<String>,
             "InstallerAbortsTerminal" => aborts_terminal: bool,
@@ -67,7 +109,6 @@ macro_rules! installer_override_fields {
             "DisplayInstallWarnings" => display_install_warnings: bool,
             "UnsupportedOSArchitectures" => unsupported_os_architectures: Vec<OSArchitecture>,
             "UnsupportedArguments" => unsupported_arguments: Vec<UnsupportedArgument>,
-            "InstallationMetadata" => installation_metadata: InstallationMetadata,
             "DownloadCommandProhibited" => download_command_prohibited: bool,
             "ArchiveBinariesDependOnPath" => archive_binaries_depend_on_path: bool,
             nullable {
@@ -86,6 +127,28 @@ macro_rules! installer_override_fields {
                 "RepairBehavior" => repair_behavior: RepairBehavior,
                 "Authentication" => authentication: Authentication,
                 "DesiredStateConfiguration" => desired_state_configuration: DesiredStateConfiguration,
+            }
+            objects {
+                "InstallerSwitches" => switches: InstallerSwitches {
+                    "Silent" => silent: String,
+                    "SilentWithProgress" => silent_with_progress: String,
+                    "Interactive" => interactive: String,
+                    "InstallLocation" => install_location: String,
+                    "Log" => log: String,
+                    "Upgrade" => upgrade: String,
+                    "Custom" => custom: String,
+                    "Repair" => repair: String,
+                }
+                "InstallationMetadata" => installation_metadata: InstallationMetadata {
+                    "DefaultInstallLocation" => default_install_location: String,
+                    "Files" => files: Vec<InstalledFile>,
+                }
+                "Dependencies" => dependencies: Dependencies {
+                    "WindowsFeatures" => windows_features: Vec<String>,
+                    "WindowsLibraries" => windows_libraries: Vec<String>,
+                    "PackageDependencies" => packages: Vec<PackageDependency>,
+                    "ExternalDependencies" => external: Vec<String>,
+                }
             }
             special {
                 "AppsAndFeaturesEntries" => apps_and_features_entries: Vec<AppsAndFeaturesEntryOverride>,
@@ -109,11 +172,47 @@ macro_rules! installer_fields {
     (
         $($name:literal => $field:ident: $ty:ty,)*
         nullable { $($nullable:literal => $optional:ident: $optional_ty:ty,)* }
+        objects { $($object:literal => $member:ident: $model:ident {
+            $($property:literal => $part:ident: $part_ty:ty,)*
+        })* }
         special { $($special:literal => $extra:ident: $extra_ty:ty,)* }
         entries { $($key:literal => $entry:ident: $native:ty => $wire:ty,)* }
     ) => {
-        const FIELDS: &[&str] = &[$($name,)* $($nullable,)* $($special,)*];
-        installer_fields!(@direct $($name => $field,)* $($nullable => $optional,)*);
+        const FIELDS: &[&str] = &[$($name,)* $($nullable,)* $($object,)* $($special,)*];
+        fn parse_field(installer: &mut Installer, name: &str, value: Value) -> serde_json::Result<()> {
+            match name {
+                $($name => installer.$field = serde_json::from_value(value)?,)*
+                $($nullable => installer.$optional = serde_json::from_value(value)?,)*
+                $($object => installer.$member = serde_json::from_value(value)?,)*
+                _ => unreachable!("special fields are parsed separately"),
+            }
+            Ok(())
+        }
+
+        fn apply_fields(patch: &Patch, installer: &mut Installer) {
+            for field in &patch.fields {
+                match *field {
+                    $($name => installer.$field.clone_from(&patch.values.$field),)*
+                    $($nullable => installer.$optional.clone_from(&patch.values.$optional),)*
+                    _ => {}
+                }
+            }
+        }
+
+        fn object_keys(name: &str) -> Option<&'static [&'static str]> {
+            match name {
+                $($object => Some(&[$($property,)*]),)*
+                _ => None,
+            }
+        }
+
+        fn apply_objects(patch: &Patch, installer: &mut Installer) {
+            $(
+                if let Some(fields) = patch.objects.get($object) {
+                    installer_fields!(@merge $member, installer, patch, fields, $($property => $part,)*);
+                }
+            )*
+        }
 
         #[derive(Debug, Default, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
         #[serde(default, deny_unknown_fields)]
@@ -130,24 +229,41 @@ macro_rules! installer_fields {
             }
         }
     };
-    (@direct $($name:literal => $field:ident,)+) => {
-        fn parse_field(installer: &mut Installer, name: &str, value: Value) -> serde_json::Result<()> {
-            match name {
-                $($name => installer.$field = serde_json::from_value(value)?,)+
-                _ => unreachable!("special fields are parsed separately"),
+    (@merge dependencies, $target:ident, $patch:ident, $fields:ident, $($key:literal => $part:ident,)*) => {
+        $(
+            if $fields.supplied.contains($key) {
+                $target.dependencies.$part.clone_from(&$patch.values.dependencies.$part);
             }
-            Ok(())
-        }
+        )*
+    };
+    (@merge $member:ident, $target:ident, $patch:ident, $fields:ident, $($key:literal => $part:ident,)*) => {
+        let fallback = without_cleared_fields(mem::take(&mut $target.$member), $fields);
+        $target.$member = $patch.values.$member.clone().or(fallback);
+    };
+}
 
-        fn apply_fields(patch: &Patch, installer: &mut Installer) {
-            for field in &patch.fields {
-                match *field {
-                    $($name => installer.$field.clone_from(&patch.values.$field),)+
-                    _ => {}
-                }
-            }
-        }
+// Switches and installation metadata expose a typed merge but no field setters.
+// Remove explicit clears from the fallback before filling in omitted values.
+fn without_cleared_fields<T: Serialize + DeserializeOwned + Default>(
+    original: T,
+    fields: &ObjectFields,
+) -> T {
+    if fields.cleared.is_empty() {
+        return original;
     }
+    let mut value = serde_json::to_value(&original).expect("installer metadata is serializable");
+    let Some(map) = value.as_object_mut() else {
+        return original;
+    };
+    let count = map.len();
+    map.retain(|key, _| !fields.cleared.contains(key.as_str()));
+    if map.len() == count {
+        return original;
+    }
+    if map.is_empty() {
+        return T::default();
+    }
+    serde_json::from_value(value).expect("installer metadata with optional fields removed")
 }
 
 installer_override_fields!(installer_fields);
@@ -160,7 +276,8 @@ impl InstallerOverrides {
         let mut values = Installer::default();
         let mut codes = Map::new();
         let mut entry_patches = Vec::new();
-        for (key, value) in entries {
+        let mut objects = BTreeMap::new();
+        for (key, mut value) in entries {
             if key.eq_ignore_ascii_case("InstallerSha256") {
                 return Err(
                     "InstallerSha256 is computed from the download and cannot be overridden".into(),
@@ -173,6 +290,9 @@ impl InstallerOverrides {
                 .ok_or_else(|| format!("Unknown installer field {key:?}"))?;
             if !fields.insert(name) {
                 return Err(format!("Duplicate installer override {name}"));
+            }
+            if let Some(allowed) = object_keys(name) {
+                objects.insert(name, ObjectFields::parse(name, allowed, &mut value)?);
             }
             if name == "AppsAndFeaturesEntries" {
                 entry_patches = serde_json::from_value(value)
@@ -195,6 +315,7 @@ impl InstallerOverrides {
             fields,
             values,
             entries: entry_patches,
+            objects,
         }))))
     }
 
@@ -212,6 +333,14 @@ impl InstallerOverrides {
         self.0
             .as_ref()
             .is_some_and(|patch| patch.fields.contains(name))
+    }
+
+    #[must_use]
+    pub fn contains_switch(&self, name: &str) -> bool {
+        self.0
+            .as_ref()
+            .and_then(|patch| patch.objects.get("InstallerSwitches"))
+            .is_some_and(|fields| fields.supplied.contains(name))
     }
 
     /// Use explicit archive paths and type before inspecting the contents.
@@ -237,6 +366,19 @@ impl InstallerOverrides {
     }
 
     pub fn apply(&self, installer: &mut Installer) {
+        self.apply_before_inheritance(installer);
+        self.apply_objects(installer);
+    }
+
+    pub(crate) fn apply_objects(&self, installer: &mut Installer) {
+        if let Some(patch) = &self.0 {
+            apply_objects(patch, installer);
+        }
+    }
+
+    // WinGet inherits Dependencies as a unit. A partial override applied before
+    // inheritance would hide unrelated dependency categories from the manifest.
+    pub(crate) fn apply_before_inheritance(&self, installer: &mut Installer) {
         let Some(patch) = &self.0 else { return };
         apply_fields(patch, installer);
         if patch.fields.contains("AppsAndFeaturesEntries") {
@@ -337,6 +479,121 @@ mod tests {
         assert!(!installer.require_explicit_upgrade);
         assert!(installer.commands.is_empty());
         assert_eq!(installer.r#type, Some(InstallerType::Portable));
+    }
+
+    #[test]
+    fn patches_individual_fields_after_inheriting_the_previous_manifest() {
+        let url = Url::with_overrides(
+            "https://example.com/app.exe",
+            [
+                (
+                    "InstallerSwitches".into(),
+                    json!({"Custom": null, "Silent": "/new"}),
+                ),
+                (
+                    "InstallationMetadata".into(),
+                    json!({"DefaultInstallLocation": null}),
+                ),
+                (
+                    "Dependencies".into(),
+                    json!({
+                        "WindowsLibraries": ["new"],
+                        "WindowsFeatures": [],
+                        "ExternalDependencies": null
+                    }),
+                ),
+            ],
+        )
+        .unwrap();
+        let installer = Installer {
+            url: url.inner().clone(),
+            architecture: Architecture::X64,
+            r#type: Some(InstallerType::Exe),
+            ..Installer::default()
+        };
+        let mut update = InstallerUpdate::from(Installer {
+            switches: serde_json::from_value(json!({"Log": "/log"})).unwrap(),
+            ..installer.clone()
+        });
+        update.apply_overrides(&url.overrides);
+        let mut manifest = InstallerManifest {
+            switches: serde_json::from_value(json!({
+                "Silent": "/old", "SilentWithProgress": "/progress", "Custom": "/remove"
+            }))
+            .unwrap(),
+            installation_metadata: serde_json::from_value(json!({
+                "DefaultInstallLocation": "old",
+                "Files": [{"RelativeFilePath": "app.exe", "FileType": "launch"}]
+            }))
+            .unwrap(),
+            dependencies: serde_json::from_value(json!({
+                "WindowsLibraries": ["old"], "WindowsFeatures": ["old"],
+                "ExternalDependencies": ["old"],
+                "PackageDependencies": [{"PackageIdentifier": "Example.Library"}]
+            }))
+            .unwrap(),
+            installers: vec![installer],
+            ..InstallerManifest::default()
+        };
+        let patches = manifest.update_installers(&[update], &HashMap::new());
+        manifest.normalize_with_overrides(&DefaultLocaleManifest::default(), &patches);
+        manifest.flatten();
+        let result = serde_json::to_value(&manifest.installers[0]).unwrap();
+        assert_eq!(
+            result["InstallerSwitches"],
+            json!({
+                "Silent": "/new", "SilentWithProgress": "/progress", "Log": "/log"
+            })
+        );
+        assert_eq!(
+            result["InstallationMetadata"],
+            json!({
+                "Files": [{"RelativeFilePath": "app.exe", "FileType": "launch"}]
+            })
+        );
+        assert_eq!(
+            result["Dependencies"],
+            json!({
+                "WindowsLibraries": ["new"],
+                "PackageDependencies": [{"PackageIdentifier": "Example.Library"}]
+            })
+        );
+    }
+
+    #[test]
+    fn nested_url_overrides_keep_omitted_fields_and_clear_explicit_lists() {
+        let url: Url = r#"https://example.com/app.exe|InstallerSwitches={"Log":"/log"}|InstallationMetadata={"Files":[]}|Dependencies={}"#.parse().unwrap();
+        let installer = Installer {
+            switches: serde_json::from_value(json!({"Silent": "/S"})).unwrap(),
+            installation_metadata: serde_json::from_value(json!({
+                "DefaultInstallLocation": "App", "Files": [{"RelativeFilePath": "old.exe"}]
+            }))
+            .unwrap(),
+            dependencies: serde_json::from_value(json!({"WindowsFeatures": ["One"]})).unwrap(),
+            ..Installer::default()
+        };
+        assert!(url.overrides.contains_switch("Log"));
+        assert!(!url.overrides.contains_switch("Silent"));
+        let mut update = InstallerUpdate::from(installer);
+        update.apply_overrides(&url.overrides);
+        let mut resolved = update.into_installer();
+        url.overrides.apply(&mut resolved);
+        let result = serde_json::to_value(&resolved).unwrap();
+        assert_eq!(
+            result["InstallerSwitches"],
+            json!({"Silent": "/S", "Log": "/log"})
+        );
+        assert_eq!(
+            result["InstallationMetadata"],
+            json!({"DefaultInstallLocation": "App"})
+        );
+        assert_eq!(result["Dependencies"], json!({"WindowsFeatures": ["One"]}));
+        let clear: Url = "https://example.com/app.exe|InstallerSwitches=null|InstallationMetadata=null|Dependencies=null".parse().unwrap();
+        assert!(clear.overrides.contains_switch("Silent"));
+        clear.overrides.apply(&mut resolved);
+        assert!(resolved.switches.is_empty());
+        assert!(resolved.installation_metadata.is_empty());
+        assert!(resolved.dependencies.is_empty());
     }
 
     #[test]
@@ -457,6 +714,11 @@ mod tests {
             "Scope=",
             "x64|Architecture=x86",
             "Commands=[",
+            r#"InstallerSwitches={"Silient":null}"#,
+            r#"InstallerSwitches={"Silent":false}"#,
+            r#"InstallationMetadata={"Files":{}}"#,
+            r#"Dependencies={"WindowsFeatures":123}"#,
+            "Dependencies=[]",
             r#"AppsAndFeaturesEntries=[{"UpgradeCode":false}]"#,
             r#"AppsAndFeaturesEntries=[{"Unknown":null}]"#,
             r#"AppsAndFeaturesEntries={"UpgradeCode":null}"#,

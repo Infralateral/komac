@@ -22,6 +22,9 @@ macro_rules! declare_overrides {
     (
         $($name:literal => $field:ident: $ty:ty,)*
         nullable { $($nullable:literal => $optional:ident: $optional_ty:ty,)* }
+        objects { $($object:literal => $member:ident: $model:ident {
+            $($property:literal => $part:ident: $part_ty:ty,)*
+        })* }
         special { $($special:literal => $extra:ident: $extra_ty:ty,)* }
         entries { $($key:literal => $entry:ident: $native:ty => $wire:ty,)* }
     ) => {
@@ -30,9 +33,18 @@ macro_rules! declare_overrides {
             InstallerOverrides {
                 $($name => $field: Option<$ty>,)*
                 $($nullable => $optional: Option<Either<$optional_ty, Null>>,)*
+                $($object => $member: Option<Either<$model, Null>>,)*
                 $($special => $extra: Option<$extra_ty>,)*
             }
         }
+        $(
+            object! {
+                /// Omitted fields are preserved. Null clears a field and arrays replace their list.
+                $model {
+                    $($property => $part: Option<Either<$part_ty, Null>>,)*
+                }
+            }
+        )*
         object! {
             /// Entries are patched by index. Omit a field to keep it or pass null to remove it.
             /// An empty array clears the entire list.
@@ -53,32 +65,10 @@ object! {
 }
 
 object! {
-    InstallerSwitches {
-        "Silent" => silent: Option<Either<String, Null>>,
-        "SilentWithProgress" => silent_with_progress: Option<Either<String, Null>>,
-        "Interactive" => interactive: Option<Either<String, Null>>,
-        "InstallLocation" => install_location: Option<Either<String, Null>>,
-        "Log" => log: Option<Either<String, Null>>,
-        "Upgrade" => upgrade: Option<Either<String, Null>>,
-        "Custom" => custom: Option<Either<String, Null>>,
-        "Repair" => repair: Option<Either<String, Null>>,
-    }
-}
-
-object! {
     ExpectedReturnCode {
         "InstallerReturnCode" => installer_return_code: i64,
         "ReturnResponse" => return_response: ReturnResponse,
         "ReturnResponseUrl" => return_response_url: Option<Either<String, Null>>,
-    }
-}
-
-object! {
-    Dependencies {
-        "WindowsFeatures" => windows_features: Option<Vec<String>>,
-        "WindowsLibraries" => windows_libraries: Option<Vec<String>>,
-        "PackageDependencies" => package_dependencies: Option<Vec<PackageDependency>>,
-        "ExternalDependencies" => external_dependencies: Option<Vec<String>>,
     }
 }
 
@@ -106,13 +96,6 @@ pub struct ExcludedMarkets {
     pub excluded_markets: Vec<String>,
     #[napi(js_name = "AllowedMarkets", ts_type = "never")]
     pub allowed_markets: Option<()>,
-}
-
-object! {
-    InstallationMetadata {
-        "DefaultInstallLocation" => default_install_location: Option<Either<String, Null>>,
-        "Files" => files: Option<Vec<InstalledFile>>,
-    }
 }
 
 object! {
