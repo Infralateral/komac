@@ -1,7 +1,12 @@
 use std::{collections::BTreeSet, sync::Arc};
 
+use compact_str::CompactString;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
-use winget_types::installer::{Architecture, Installer, InstallerType};
+use winget_types::{
+    Version,
+    installer::{AppsAndFeaturesEntry, Architecture, Installer, InstallerType},
+};
 
 /// Keep presence separate from the typed value so false, null and empty lists can
 /// replace inherited values. Clones share the patch across archive entries.
@@ -12,16 +17,63 @@ pub struct InstallerOverrides(Option<Arc<Patch>>);
 struct Patch {
     fields: BTreeSet<&'static str>,
     values: Installer,
+    entries: Vec<EntryPatch>,
+}
+
+/// An omitted field inherits its value. An explicit null removes it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
+enum Change<T> {
+    #[default]
+    Keep,
+    Set(Option<T>),
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Change<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Option::deserialize(deserializer).map(Self::Set)
+    }
+}
+
+impl<T: Clone> Change<T> {
+    fn apply(&self, target: &mut Option<T>) {
+        if let Self::Set(value) = self {
+            target.clone_from(value);
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
+struct EntryPatch {
+    display_name: Change<CompactString>,
+    publisher: Change<CompactString>,
+    display_version: Change<Version>,
+    product_code: Change<String>,
+    upgrade_code: Change<String>,
+    installer_type: Change<InstallerType>,
+}
+
+impl EntryPatch {
+    fn apply(&self, entry: &mut AppsAndFeaturesEntry) {
+        self.display_name.apply(&mut entry.display_name);
+        self.publisher.apply(&mut entry.publisher);
+        self.display_version.apply(&mut entry.display_version);
+        self.product_code.apply(&mut entry.product_code);
+        self.upgrade_code.apply(&mut entry.upgrade_code);
+        self.installer_type.apply(&mut entry.installer_type);
+    }
 }
 
 macro_rules! installer_fields {
     ($($name:literal => $field:ident),+ $(,)?) => {
-        const FIELDS: &[&str] = &[$($name,)+ "InstallerSuccessCodes", "ExpectedReturnCodes"];
+        const FIELDS: &[&str] = &[
+            $($name,)+ "AppsAndFeaturesEntries", "InstallerSuccessCodes", "ExpectedReturnCodes",
+        ];
 
         fn parse_field(installer: &mut Installer, name: &str, value: Value) -> serde_json::Result<()> {
             match name {
                 $($name => installer.$field = serde_json::from_value(value)?,)+
-                _ => unreachable!("return codes are parsed together"),
+                _ => unreachable!("special fields are parsed separately"),
             }
             Ok(())
         }
@@ -67,7 +119,6 @@ installer_fields! {
     "DisplayInstallWarnings" => display_install_warnings,
     "UnsupportedOSArchitectures" => unsupported_os_architectures,
     "UnsupportedArguments" => unsupported_arguments,
-    "AppsAndFeaturesEntries" => apps_and_features_entries,
     "ElevationRequirement" => elevation_requirement,
     "InstallationMetadata" => installation_metadata,
     "DownloadCommandProhibited" => download_command_prohibited,
@@ -84,6 +135,7 @@ impl InstallerOverrides {
         let mut fields = BTreeSet::new();
         let mut values = Installer::default();
         let mut codes = Map::new();
+        let mut entry_patches = Vec::new();
         for (key, value) in entries {
             if key.eq_ignore_ascii_case("InstallerSha256") {
                 return Err(
@@ -98,7 +150,10 @@ impl InstallerOverrides {
             if !fields.insert(name) {
                 return Err(format!("Duplicate installer override {name}"));
             }
-            if matches!(name, "InstallerSuccessCodes" | "ExpectedReturnCodes") {
+            if name == "AppsAndFeaturesEntries" {
+                entry_patches = serde_json::from_value(value)
+                    .map_err(|error| format!("Invalid {name}: {error}"))?;
+            } else if matches!(name, "InstallerSuccessCodes" | "ExpectedReturnCodes") {
                 codes.insert(name.to_owned(), value);
             } else {
                 parse_field(&mut values, name, value)
@@ -112,7 +167,11 @@ impl InstallerOverrides {
             values.return_codes = serde_json::from_value(Value::Object(codes))
                 .map_err(|error| format!("Invalid installer return codes: {error}"))?;
         }
-        Ok(Self(Some(Arc::new(Patch { fields, values }))))
+        Ok(Self(Some(Arc::new(Patch {
+            fields,
+            values,
+            entries: entry_patches,
+        }))))
     }
 
     #[must_use]
@@ -156,6 +215,20 @@ impl InstallerOverrides {
     pub fn apply(&self, installer: &mut Installer) {
         let Some(patch) = &self.0 else { return };
         apply_fields(patch, installer);
+        if patch.fields.contains("AppsAndFeaturesEntries") {
+            let entries = &mut installer.apps_and_features_entries;
+            if patch.entries.is_empty() {
+                entries.clear();
+            } else {
+                // Keep indexes stable across analysis, manifest merge and normalization.
+                while entries.iter().len() < patch.entries.len() {
+                    entries.push(AppsAndFeaturesEntry::default());
+                }
+                for (entry, change) in entries.iter_mut().zip(&patch.entries) {
+                    change.apply(entry);
+                }
+            }
+        }
         let success = patch.fields.contains("InstallerSuccessCodes");
         let expected = patch.fields.contains("ExpectedReturnCodes");
         if success || expected {
@@ -243,6 +316,98 @@ mod tests {
     }
 
     #[test]
+    fn clears_only_the_requested_arp_field_through_manifest_update() {
+        let url = Url::with_overrides(
+            "https://example.com/sumo.msi",
+            [(
+                "AppsAndFeaturesEntries".into(),
+                json!([{ "UpgradeCode": null }]),
+            )],
+        )
+        .unwrap();
+        let detected = Installer {
+            url: url.inner().clone(),
+            architecture: Architecture::X64,
+            r#type: Some(InstallerType::Wix),
+            product_code: Some("product".into()),
+            apps_and_features_entries: serde_json::from_value(json!([
+                { "DisplayName": "SUMO", "ProductCode": "product", "UpgradeCode": "shared" },
+                { "Publisher": "Other", "UpgradeCode": "unrelated" }
+            ]))
+            .unwrap(),
+            ..Installer::default()
+        };
+        let mut update = InstallerUpdate::from(detected.clone());
+        update.apply_overrides(&url.overrides);
+        let mut manifest = InstallerManifest {
+            installers: vec![detected],
+            ..InstallerManifest::default()
+        };
+        let patches = manifest.update_installers(&[update], &HashMap::new());
+        manifest.normalize_with_overrides(&DefaultLocaleManifest::default(), &patches);
+        manifest.flatten();
+        let installer = &manifest.installers[0];
+        assert_eq!(installer.product_code.as_deref(), Some("product"));
+        assert_eq!(
+            serde_json::to_value(&installer.apps_and_features_entries).unwrap(),
+            json!([
+                { "DisplayName": "SUMO", "ProductCode": "product" },
+                { "Publisher": "Other", "UpgradeCode": "unrelated" }
+            ])
+        );
+    }
+
+    #[test]
+    fn patches_and_extends_entries_by_index_and_clears_with_an_empty_list() {
+        let mut installer = Installer {
+            apps_and_features_entries: serde_json::from_value(json!([
+                { "DisplayName": "App", "DisplayVersion": "1.0" }
+            ]))
+            .unwrap(),
+            ..Installer::default()
+        };
+        let url: Url = r#"https://example.com/app.msi|AppsAndFeaturesEntries=[{"DisplayVersion":"2.0"},{"InstallerType":"msi"}]"#.parse().unwrap();
+        url.overrides.apply(&mut installer);
+        url.overrides.apply(&mut installer);
+        assert_eq!(
+            serde_json::to_value(&installer.apps_and_features_entries).unwrap(),
+            json!([
+                { "DisplayName": "App", "DisplayVersion": "2.0" },
+                { "InstallerType": "msi" }
+            ])
+        );
+        let clear: Url = "https://example.com/app.msi|AppsAndFeaturesEntries=[]"
+            .parse()
+            .unwrap();
+        clear.overrides.apply(&mut installer);
+        assert!(installer.apps_and_features_entries.is_empty());
+    }
+
+    #[test]
+    fn clearing_the_last_field_does_not_shift_later_patches() {
+        let url: Url = r#"https://example.com/a.msi|AppsAndFeaturesEntries=[{"UpgradeCode":null},{"Publisher":"New"}]"#.parse().unwrap();
+        let mut installer = Installer {
+            apps_and_features_entries: serde_json::from_value(json!([
+                { "UpgradeCode": "shared" },
+                { "ProductCode": "other", "Publisher": "Old" }
+            ]))
+            .unwrap(),
+            ..Installer::default()
+        };
+        url.overrides.apply(&mut installer);
+        let mut manifest = InstallerManifest {
+            installers: vec![installer],
+            ..InstallerManifest::default()
+        };
+        manifest.normalize_with_overrides(&DefaultLocaleManifest::default(), &[url.overrides]);
+        manifest.flatten();
+        assert_eq!(
+            serde_json::to_value(&manifest.installers[0].apps_and_features_entries).unwrap(),
+            json!([{ "Publisher": "New", "ProductCode": "other" }])
+        );
+    }
+
+    #[test]
     fn rejects_installer_hash_in_url_and_structured_overrides() {
         let url = "https://example.com/app.exe";
         let hash = "A".repeat(64);
@@ -268,6 +433,9 @@ mod tests {
             "Scope=",
             "x64|Architecture=x86",
             "Commands=[",
+            r#"AppsAndFeaturesEntries=[{"UpgradeCode":false}]"#,
+            r#"AppsAndFeaturesEntries=[{"Unknown":null}]"#,
+            r#"AppsAndFeaturesEntries={"UpgradeCode":null}"#,
             "invalid",
         ] {
             assert!(

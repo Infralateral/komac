@@ -344,6 +344,7 @@ impl From<MatchedInstaller> for AnalyzedInstaller {
             apps_and_features_entries: installer
                 .apps_and_features_entries
                 .into_iter()
+                .filter(|entry| !entry.is_empty())
                 .map(|entry| AppsAndFeaturesEntry {
                     display_name: entry.display_name.map(Into::into),
                     publisher: entry.publisher.map(Into::into),

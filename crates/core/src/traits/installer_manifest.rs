@@ -292,6 +292,12 @@ impl InstallerManifestExt for InstallerManifest {
         // Restore explicit values after normalization and before sorting or deduplication.
         for (installer, patch) in self.installers.iter_mut().zip(overrides) {
             patch.apply(installer);
+            // Removing empty entries earlier would shift indexes on the next patch application.
+            if patch.contains("AppsAndFeaturesEntries") {
+                let mut entries = mem::take(&mut installer.apps_and_features_entries).into_inner();
+                entries.retain(|entry| !entry.is_empty());
+                installer.apps_and_features_entries = entries.into();
+            }
         }
         // Optimization must follow all mutations because it sorts and deduplicates installers.
         self.optimize();
