@@ -221,7 +221,8 @@ impl NewVersion {
         let mut download_results = files.analyze(None).await?;
 
         let mut installers = Vec::new();
-        for analyzer in &mut download_results.values_mut() {
+        let mut overrides = Vec::new();
+        for (url, analyzer) in &mut download_results {
             let mut silent = None;
             let mut silent_with_progress = None;
             let mut custom = None;
@@ -231,20 +232,25 @@ impl NewVersion {
                     .iter()
                     .any(|update| update.installer.r#type == Some(InstallerType::Exe))
             {
-                if confirm_prompt(&fl!(
-                    "prompt-portable-exe",
-                    file = analyzer.file_name.as_str()
-                ))? {
+                if !url.overrides.contains("InstallerType")
+                    && confirm_prompt(&fl!(
+                        "prompt-portable-exe",
+                        file = analyzer.file_name.as_str()
+                    ))?
+                {
                     for update in &mut analyzer.installers {
                         update.installer.r#type = Some(InstallerType::Portable);
                     }
                 }
-                silent = Some(required_prompt::<SilentSwitch, &str>(None, None)?);
-                silent_with_progress = Some(required_prompt::<SilentWithProgressSwitch, &str>(
-                    None, None,
-                )?);
+                if !url.overrides.contains("InstallerSwitches") {
+                    silent = Some(required_prompt::<SilentSwitch, &str>(None, None)?);
+                    silent_with_progress = Some(required_prompt::<SilentWithProgressSwitch, &str>(
+                        None, None,
+                    )?);
+                }
             }
             if !non_interactive
+                && !url.overrides.contains("InstallerSwitches")
                 && analyzer
                     .installers
                     .iter()
@@ -252,7 +258,9 @@ impl NewVersion {
             {
                 custom = optional_prompt::<CustomSwitch, &str>(None, None)?;
             }
-            if let Some(zip) = &mut analyzer.zip {
+            if let Some(zip) = &mut analyzer.zip
+                && !url.overrides.contains("NestedInstallerFiles")
+            {
                 if non_interactive {
                     zip.select_all()?;
                 } else if !zip.possible_installer_files.is_empty() {
@@ -290,6 +298,7 @@ impl NewVersion {
                 .maybe_custom(custom)
                 .build();
             for update in mem::take(&mut analyzer.installers) {
+                overrides.push(update.overrides.clone());
                 let mut installer = update.into_installer();
                 if !switches.is_empty() {
                     installer.switches = switches.clone();
@@ -496,7 +505,7 @@ impl NewVersion {
             ..DefaultLocaleManifest::default()
         };
 
-        installer_manifest.normalize_installers(&default_locale_manifest);
+        installer_manifest.normalize_with_overrides(&default_locale_manifest, &overrides);
 
         let manifests = Manifests {
             installer: installer_manifest,

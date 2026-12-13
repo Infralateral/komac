@@ -183,8 +183,9 @@ impl Downloader {
             if file_extension
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("appinstaller"))
             {
-                *pre_download.url_mut() =
-                    AppInstaller::fetch_main_url(res).await?.as_str().parse()?;
+                let url = AppInstaller::fetch_main_url(res).await?;
+                *pre_download.url_mut().inner_mut() = url.as_str().parse()?;
+                *pre_download.url_mut().original_url_mut() = url;
                 continue;
             }
 
