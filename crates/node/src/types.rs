@@ -23,11 +23,11 @@ pub struct KomacOptions {
 #[napi(object)]
 #[derive(Clone)]
 pub struct InstallerSource {
-    /// Installer URL without an encoded architecture suffix.
+    /// Installer URL, optionally followed by pipe-delimited overrides.
     pub url: String,
-    /// Override architecture detection for this artifact.
-    #[napi(ts_type = "'x86' | 'x64' | 'arm' | 'arm64' | 'neutral'")]
-    pub architecture: Option<String>,
+    /// WinGet installer fields keyed by manifest name. InstallerSha256 cannot be overridden.
+    #[napi(ts_type = "Record<string, unknown>")]
+    pub overrides: Option<std::collections::HashMap<String, serde_json::Value>>,
     /// ZIP entry patterns to analyze instead of automatic nested-installer selection.
     pub nested_installer_matches: Option<Vec<String>>,
 }
