@@ -255,7 +255,7 @@ pub async fn update_package(
         values.release_notes = None;
     }
 
-    manifests.update(
+    let overrides = manifests.update(
         &package_version,
         &installer_results,
         &possible_installer_files,
@@ -273,7 +273,7 @@ pub async fn update_package(
 
     manifests
         .installer
-        .normalize_installers(&manifests.default_locale);
+        .normalize_with_overrides(&manifests.default_locale, &overrides);
 
     let changes = manifests.create(&package_identifier, &package_version, None, font);
 

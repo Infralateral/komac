@@ -45,7 +45,6 @@ pub struct ArtifactAnalysis {
 
 pub(super) struct ParsedInstallerSource {
     pub(super) url: Url,
-    architecture: Option<Architecture>,
     nested_installer_matches: Vec<String>,
 }
 
@@ -59,39 +58,29 @@ pub(super) fn parse_installer_inputs(
     inputs
         .into_iter()
         .map(|input| {
-            let (url, architecture, nested_installer_matches) = match input {
+            let (url, overrides, nested_installer_matches) = match input {
                 Either::A(url) => (url, None, None),
                 Either::B(source) => (
                     source.url,
-                    source.architecture,
+                    source.overrides,
                     source.nested_installer_matches,
                 ),
             };
             Ok(ParsedInstallerSource {
-                url: parse_installer_url(&url)?,
-                architecture: architecture
-                    .map(|architecture| {
-                        architecture.parse().map_err(|_| {
-                            InvalidArgument(format!(
-                                "Invalid installer architecture {architecture:?}"
-                            ))
-                        })
-                    })
-                    .transpose()?,
+                url: parse_installer_url(&url, overrides.unwrap_or_default())?,
                 nested_installer_matches: nested_installer_matches.unwrap_or_default(),
             })
         })
         .collect()
 }
 
-fn parse_installer_url(input: &str) -> Result<Url> {
+fn parse_installer_url(input: &str, overrides: HashMap<String, serde_json::Value>) -> Result<Url> {
     let url = input.trim();
     if url.is_empty() {
         return Err(InvalidArgument("Installer URLs must not be empty".into()).into());
     }
 
-    Ok(url
-        .parse()
+    Ok(Url::with_overrides(url, overrides)
         .map_err(|error| InvalidArgument(format!("Invalid installer URL {url:?}: {error}")))?)
 }
 
@@ -105,37 +94,36 @@ pub(super) async fn analyze_sources(
     let mut unique_urls = IndexMap::new();
     let parsed_sources = sources
         .into_iter()
-        .map(|source| {
+        .map(|mut source| {
             let previous_installer = manifest.and_then(|manifest| {
-                manifest.installer_for_url(
-                    source.url.inner(),
-                    source.architecture.or(source.url.override_architecture()),
-                )
+                manifest.installer_for_url(source.url.inner(), source.url.override_architecture())
             });
+            let (installer_type, nested_installer_files) = source
+                .url
+                .overrides
+                .analysis_hints(previous_installer.as_ref());
             let key = AnalysisKey {
                 url: source.url.original_url().to_string(),
                 nested_installer_matches: source.nested_installer_matches,
-                nested_installer_files: previous_installer
-                    .iter()
-                    .flat_map(|installer| &installer.nested_installer_files)
-                    .map(|file| file.relative_file_path.to_string())
-                    .collect(),
+                nested_installer_files,
                 target_architecture: source
-                    .architecture
-                    .or(source.url.override_architecture())
+                    .url
+                    .override_architecture()
                     .or_else(|| Architecture::from_url(source.url.inner().as_str()))
                     .or_else(|| {
                         previous_installer
                             .as_ref()
                             .map(|installer| installer.architecture)
                     }),
-                installer_type: previous_installer.and_then(|installer| installer.r#type),
+                installer_type,
             };
+            // Only cache the underlying analysis. Explicit overrides belong to each source.
+            let overrides = std::mem::take(&mut source.url.overrides);
             unique_urls
                 .entry(key.clone())
                 .or_insert((source.url, 0_usize))
                 .1 += 1;
-            (key, source.architecture)
+            (key, overrides)
         })
         .collect::<Vec<_>>();
 
@@ -174,7 +162,7 @@ pub(super) async fn analyze_sources(
 
     parsed_sources
         .into_iter()
-        .map(|(source_key, architecture)| {
+        .map(|(source_key, overrides)| {
             let mut analysis = match analyzed_by_url.entry(source_key) {
                 Entry::Occupied(mut entry) => {
                     if entry.get().1 == 1 {
@@ -189,10 +177,8 @@ pub(super) async fn analyze_sources(
                     return Err(eyre!("No analysis was returned for {}", entry.key().url));
                 }
             };
-            if let Some(architecture) = architecture {
-                for matched in &mut analysis.installers {
-                    matched.update.installer.architecture = architecture;
-                }
+            for matched in &mut analysis.installers {
+                matched.update.apply_overrides(&overrides);
             }
             Ok(analysis)
         })
@@ -376,14 +362,37 @@ impl From<MatchedInstaller> for AnalyzedInstaller {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use winget_types::installer::{Installer, InstallerType};
 
     use super::{AnalysisKey, MatchedInstaller, parse_installer_url};
     use crate::types::AnalyzedInstaller;
 
     #[test]
+    fn combines_node_overrides_with_the_url_suffix() {
+        let inputs = super::parse_installer_inputs(vec![napi::Either::B(super::InstallerSource {
+            url: "https://example.com/app.exe|x86|Scope=user".into(),
+            overrides: Some(
+                [
+                    ("Architecture".into(), "arm64".into()),
+                    ("InstallerLocale".into(), "fr-FR".into()),
+                ]
+                .into(),
+            ),
+            nested_installer_matches: None,
+        })])
+        .unwrap();
+        let mut installer = Installer::default();
+        inputs[0].url.overrides.apply(&mut installer);
+        assert_eq!(installer.architecture.to_string(), "arm64");
+        assert_eq!(installer.scope.unwrap().to_string(), "user");
+        assert_eq!(installer.locale.unwrap().to_string(), "fr-FR");
+    }
+
+    #[test]
     fn keeps_architecture_out_of_the_url() {
-        let url = parse_installer_url("https://example.com/app.exe").unwrap();
+        let url = parse_installer_url("https://example.com/app.exe", HashMap::new()).unwrap();
 
         assert_eq!(url.as_str(), "https://example.com/app.exe");
         assert_eq!(url.override_architecture(), None);
