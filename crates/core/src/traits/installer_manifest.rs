@@ -18,13 +18,22 @@ use winget_types::{
 
 use crate::{
     analysis::{InstallerUpdate, Optional, extensions::FileExtension},
+    manifests::InstallerOverrides,
     match_installers::{match_installers, unmatched_installers},
 };
 
 pub trait InstallerManifestExt {
     fn inherit_manifest_properties(&self) -> impl Iterator<Item = Installer> + '_;
 
-    fn normalize_installers(&mut self, default_locale: &DefaultLocaleManifest);
+    fn normalize_installers(&mut self, default_locale: &DefaultLocaleManifest) {
+        self.normalize_with_overrides(default_locale, &[]);
+    }
+
+    fn normalize_with_overrides(
+        &mut self,
+        default_locale: &DefaultLocaleManifest,
+        overrides: &[InstallerOverrides],
+    );
 
     /// Returns the previous installer hints for analyzing a download, including all declared
     /// nested paths for a ZIP shared by multiple entries for the selected architecture.
@@ -38,7 +47,7 @@ pub trait InstallerManifestExt {
         &mut self,
         new_installers: &[InstallerUpdate],
         possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
-    );
+    ) -> Vec<InstallerOverrides>;
 }
 
 impl InstallerManifestExt for InstallerManifest {
@@ -137,7 +146,7 @@ impl InstallerManifestExt for InstallerManifest {
         &mut self,
         new_installers: &[InstallerUpdate],
         possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
-    ) {
+    ) -> Vec<InstallerOverrides> {
         // The previous root release date does not apply to new downloads.
         self.release_date = None;
         let previous_installers = self.inherit_manifest_properties().collect::<Vec<_>>();
@@ -152,7 +161,7 @@ impl InstallerManifestExt for InstallerManifest {
 
         let matched_installers = match_installers(&previous_installers, new_installers);
         let unmatched_installers = unmatched_installers(&matched_installers, new_installers);
-        self.installers = matched_installers
+        let (installers, overrides): (Vec<_>, Vec<_>) = matched_installers
             .into_iter()
             .map(|(mut previous_installer, update)| {
                 let possible_installer_files = possible_installer_files
@@ -164,6 +173,7 @@ impl InstallerManifestExt for InstallerManifest {
                 let duplicate_url = url_counts
                     .get(&previous_installer.url)
                     .is_some_and(|count| *count > 1);
+                let overrides = update.overrides.clone();
                 let mut installer = merge_installer(previous_installer, update, duplicate_url);
 
                 let nested_files = if !previous_nested_files.is_empty() {
@@ -176,18 +186,26 @@ impl InstallerManifestExt for InstallerManifest {
                 installer.nested_installer_files =
                     fix_relative_paths(nested_files, possible_installer_files);
 
-                installer
+                (installer, overrides)
             })
-            .chain(
-                unmatched_installers
-                    .into_iter()
-                    .map(|update| update.resolve(root_scope, root_elevation)),
-            )
-            .collect();
+            .chain(unmatched_installers.into_iter().map(|update| {
+                let overrides = update.overrides.clone();
+                (update.resolve(root_scope, root_elevation), overrides)
+            }))
+            .unzip();
+        self.installers = installers;
         self.flatten();
+        for (installer, patch) in self.installers.iter_mut().zip(&overrides) {
+            patch.apply(installer);
+        }
+        overrides
     }
 
-    fn normalize_installers(&mut self, default_locale: &DefaultLocaleManifest) {
+    fn normalize_with_overrides(
+        &mut self,
+        default_locale: &DefaultLocaleManifest,
+        overrides: &[InstallerOverrides],
+    ) {
         self.flatten();
 
         let is_archive_or_portable = |installer: &Installer| {
@@ -270,6 +288,10 @@ impl InstallerManifestExt for InstallerManifest {
             for entry in &mut installer.apps_and_features_entries {
                 entry.deduplicate(default_locale);
             }
+        }
+        // Restore explicit values after normalization and before sorting or deduplication.
+        for (installer, patch) in self.installers.iter_mut().zip(overrides) {
+            patch.apply(installer);
         }
         // Optimization must follow all mutations because it sorts and deduplicates installers.
         self.optimize();
@@ -754,6 +776,7 @@ mod tests {
                     ..Installer::default()
                 },
                 scope: Optional::Unset,
+                overrides: Default::default(),
                 elevation_requirement: Optional::Unset,
             });
         let mut manifest = InstallerManifest {
