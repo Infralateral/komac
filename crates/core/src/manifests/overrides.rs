@@ -42,34 +42,95 @@ impl<T: Clone> Change<T> {
     }
 }
 
-#[derive(Debug, Default, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
-#[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
-struct EntryPatch {
-    display_name: Change<CompactString>,
-    publisher: Change<CompactString>,
-    display_version: Change<Version>,
-    product_code: Change<String>,
-    upgrade_code: Change<String>,
-    installer_type: Change<InstallerType>,
-}
-
-impl EntryPatch {
-    fn apply(&self, entry: &mut AppsAndFeaturesEntry) {
-        self.display_name.apply(&mut entry.display_name);
-        self.publisher.apply(&mut entry.publisher);
-        self.display_version.apply(&mut entry.display_version);
-        self.product_code.apply(&mut entry.product_code);
-        self.upgrade_code.apply(&mut entry.upgrade_code);
-        self.installer_type.apply(&mut entry.installer_type);
-    }
+/// Manifest keys, installer fields and their wire types. Both the parser and
+/// the Node declarations consume this list. Special fields merge separately.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! installer_override_fields {
+    ($emit:ident) => {
+        $emit! {
+            "Platform" => platform: Vec<Platform>,
+            "Architecture" => architecture: Architecture,
+            "NestedInstallerFiles" => nested_installer_files: Vec<NestedInstallerFile>,
+            "InstallerUrl" => url: String,
+            "InstallModes" => install_modes: Vec<InstallMode>,
+            "InstallerSwitches" => switches: InstallerSwitches,
+            "Commands" => commands: Vec<String>,
+            "Protocols" => protocols: Vec<String>,
+            "FileExtensions" => file_extensions: Vec<String>,
+            "Dependencies" => dependencies: Dependencies,
+            "Capabilities" => capabilities: Vec<String>,
+            "RestrictedCapabilities" => restricted_capabilities: Vec<String>,
+            "InstallerAbortsTerminal" => aborts_terminal: bool,
+            "InstallLocationRequired" => install_location_required: bool,
+            "RequireExplicitUpgrade" => require_explicit_upgrade: bool,
+            "DisplayInstallWarnings" => display_install_warnings: bool,
+            "UnsupportedOSArchitectures" => unsupported_os_architectures: Vec<OSArchitecture>,
+            "UnsupportedArguments" => unsupported_arguments: Vec<UnsupportedArgument>,
+            "InstallationMetadata" => installation_metadata: InstallationMetadata,
+            "DownloadCommandProhibited" => download_command_prohibited: bool,
+            "ArchiveBinariesDependOnPath" => archive_binaries_depend_on_path: bool,
+            nullable {
+                "InstallerLocale" => locale: String,
+                "MinimumOSVersion" => minimum_os_version: String,
+                "InstallerType" => r#type: InstallerType,
+                "NestedInstallerType" => nested_installer_type: NestedInstallerType,
+                "Scope" => scope: Scope,
+                "SignatureSha256" => signature_sha_256: String,
+                "UpgradeBehavior" => upgrade_behavior: UpgradeBehavior,
+                "PackageFamilyName" => package_family_name: String,
+                "ProductCode" => product_code: String,
+                "Markets" => markets: Markets,
+                "ReleaseDate" => release_date: String,
+                "ElevationRequirement" => elevation_requirement: ElevationRequirement,
+                "RepairBehavior" => repair_behavior: RepairBehavior,
+                "Authentication" => authentication: Authentication,
+                "DesiredStateConfiguration" => desired_state_configuration: DesiredStateConfiguration,
+            }
+            special {
+                "AppsAndFeaturesEntries" => apps_and_features_entries: Vec<AppsAndFeaturesEntryOverride>,
+                "InstallerSuccessCodes" => installer_success_codes: Vec<i64>,
+                "ExpectedReturnCodes" => expected_return_codes: Vec<ExpectedReturnCode>,
+            }
+            // Entry fields have a native value type and a wire representation.
+            entries {
+                "DisplayName" => display_name: CompactString => String,
+                "Publisher" => publisher: CompactString => String,
+                "DisplayVersion" => display_version: Version => String,
+                "ProductCode" => product_code: String => String,
+                "UpgradeCode" => upgrade_code: String => String,
+                "InstallerType" => installer_type: InstallerType => InstallerType,
+            }
+        }
+    };
 }
 
 macro_rules! installer_fields {
-    ($($name:literal => $field:ident),+ $(,)?) => {
-        const FIELDS: &[&str] = &[
-            $($name,)+ "AppsAndFeaturesEntries", "InstallerSuccessCodes", "ExpectedReturnCodes",
-        ];
+    (
+        $($name:literal => $field:ident: $ty:ty,)*
+        nullable { $($nullable:literal => $optional:ident: $optional_ty:ty,)* }
+        special { $($special:literal => $extra:ident: $extra_ty:ty,)* }
+        entries { $($key:literal => $entry:ident: $native:ty => $wire:ty,)* }
+    ) => {
+        const FIELDS: &[&str] = &[$($name,)* $($nullable,)* $($special,)*];
+        installer_fields!(@direct $($name => $field,)* $($nullable => $optional,)*);
 
+        #[derive(Debug, Default, Deserialize, Eq, PartialEq, Ord, PartialOrd, Hash)]
+        #[serde(default, deny_unknown_fields)]
+        struct EntryPatch {
+            $(
+                #[serde(rename = $key)]
+                $entry: Change<$native>,
+            )*
+        }
+
+        impl EntryPatch {
+            fn apply(&self, entry: &mut AppsAndFeaturesEntry) {
+                $(self.$entry.apply(&mut entry.$entry);)*
+            }
+        }
+    };
+    (@direct $($name:literal => $field:ident,)+) => {
         fn parse_field(installer: &mut Installer, name: &str, value: Value) -> serde_json::Result<()> {
             match name {
                 $($name => installer.$field = serde_json::from_value(value)?,)+
@@ -89,44 +150,7 @@ macro_rules! installer_fields {
     }
 }
 
-installer_fields! {
-    "InstallerLocale" => locale,
-    "Platform" => platform,
-    "MinimumOSVersion" => minimum_os_version,
-    "Architecture" => architecture,
-    "InstallerType" => r#type,
-    "NestedInstallerType" => nested_installer_type,
-    "NestedInstallerFiles" => nested_installer_files,
-    "Scope" => scope,
-    "InstallerUrl" => url,
-    "SignatureSha256" => signature_sha_256,
-    "InstallModes" => install_modes,
-    "InstallerSwitches" => switches,
-    "UpgradeBehavior" => upgrade_behavior,
-    "Commands" => commands,
-    "Protocols" => protocols,
-    "FileExtensions" => file_extensions,
-    "Dependencies" => dependencies,
-    "PackageFamilyName" => package_family_name,
-    "ProductCode" => product_code,
-    "Capabilities" => capabilities,
-    "RestrictedCapabilities" => restricted_capabilities,
-    "Markets" => markets,
-    "InstallerAbortsTerminal" => aborts_terminal,
-    "ReleaseDate" => release_date,
-    "InstallLocationRequired" => install_location_required,
-    "RequireExplicitUpgrade" => require_explicit_upgrade,
-    "DisplayInstallWarnings" => display_install_warnings,
-    "UnsupportedOSArchitectures" => unsupported_os_architectures,
-    "UnsupportedArguments" => unsupported_arguments,
-    "ElevationRequirement" => elevation_requirement,
-    "InstallationMetadata" => installation_metadata,
-    "DownloadCommandProhibited" => download_command_prohibited,
-    "RepairBehavior" => repair_behavior,
-    "ArchiveBinariesDependOnPath" => archive_binaries_depend_on_path,
-    "Authentication" => authentication,
-    "DesiredStateConfiguration" => desired_state_configuration,
-}
+installer_override_fields!(installer_fields);
 
 impl InstallerOverrides {
     pub(super) fn parse(

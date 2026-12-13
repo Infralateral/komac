@@ -1,6 +1,7 @@
 mod analyze_installer;
 mod client;
 mod error;
+pub mod installer_overrides;
 mod release_notes;
 mod types;
 mod update_version;

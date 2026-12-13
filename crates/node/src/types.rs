@@ -26,7 +26,7 @@ pub struct InstallerSource {
     /// Installer URL, optionally followed by pipe-delimited overrides.
     pub url: String,
     /// `WinGet` installer fields keyed by manifest name. `InstallerSha256` cannot be overridden.
-    #[napi(ts_type = "Record<string, unknown>")]
+    #[napi(ts_type = "InstallerOverrides")]
     pub overrides: Option<std::collections::HashMap<String, serde_json::Value>>,
     /// ZIP entry patterns to analyze instead of automatic nested-installer selection.
     pub nested_installer_matches: Option<Vec<String>>,
