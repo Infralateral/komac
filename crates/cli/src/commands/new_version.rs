@@ -242,15 +242,17 @@ impl NewVersion {
                         update.installer.r#type = Some(InstallerType::Portable);
                     }
                 }
-                if !url.overrides.contains("InstallerSwitches") {
+                if !url.overrides.contains_switch("Silent") {
                     silent = Some(required_prompt::<SilentSwitch, &str>(None, None)?);
+                }
+                if !url.overrides.contains_switch("SilentWithProgress") {
                     silent_with_progress = Some(required_prompt::<SilentWithProgressSwitch, &str>(
                         None, None,
                     )?);
                 }
             }
             if !non_interactive
-                && !url.overrides.contains("InstallerSwitches")
+                && !url.overrides.contains_switch("Custom")
                 && analyzer
                     .installers
                     .iter()
@@ -301,7 +303,7 @@ impl NewVersion {
                 overrides.push(update.overrides.clone());
                 let mut installer = update.into_installer();
                 if !switches.is_empty() {
-                    installer.switches = switches.clone();
+                    installer.switches = switches.clone().or(installer.switches);
                 }
                 installers.push(installer);
             }
