@@ -9,11 +9,12 @@ use std::{
 use color_eyre::Result;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use tracing::debug;
-use winget_types::{installer::InstallerManifest, url::DecodedUrl};
+use winget_types::installer::InstallerManifest;
 
 use super::DownloadedFile;
 use crate::{
     analysis::{Analyzer, installers::font::FontAnalysis},
+    manifests::Url,
     traits::{InstallerManifestExt, fix_relative_paths},
 };
 
@@ -37,7 +38,7 @@ impl Downloads {
     pub async fn analyze(
         &mut self,
         manifest: Option<&InstallerManifest>,
-    ) -> Result<HashMap<DecodedUrl, Analyzer<'_, impl Read + Seek + use<>>>> {
+    ) -> Result<HashMap<Url, Analyzer<'_, impl Read + Seek + use<>>>> {
         stream::iter(self.0.iter_mut().map(
             |DownloadedFile {
                  file,
@@ -50,11 +51,9 @@ impl Downloads {
                 let previous_installer = manifest.and_then(|manifest| {
                     manifest.installer_for_url(download.url().inner(), architecture)
                 });
-                let nested_installer_files = previous_installer
-                    .iter()
-                    .flat_map(|installer| &installer.nested_installer_files)
-                    .map(|file| file.relative_file_path.to_string())
-                    .collect::<Vec<_>>();
+                let overrides = &download.url().overrides;
+                let (installer_type, nested_installer_files) =
+                    overrides.analysis_hints(previous_installer.as_ref());
                 let target_architecture = architecture.or_else(|| {
                     previous_installer
                         .as_ref()
@@ -64,14 +63,13 @@ impl Downloads {
                     file,
                     download.file_name(),
                     FontAnalysis::None,
-                    previous_installer
-                        .as_ref()
-                        .and_then(|installer| installer.r#type),
+                    installer_type,
                     &nested_installer_files,
                     target_architecture,
                 )?;
                 // An ambiguous archive may have moved its previous payload to a versioned path.
                 if let Some(zip) = &mut file_analyzer.zip
+                    && !overrides.contains("NestedInstallerFiles")
                     && let Some(previous) = previous_installer
                     && file_analyzer
                         .installers
@@ -101,9 +99,10 @@ impl Downloads {
                     installer.url = download.url().inner().clone();
                     installer.sha_256 = *sha_256;
                     installer.release_date = *last_modified;
+                    update.apply_overrides(overrides);
                 }
                 file_analyzer.file_name = mem::take(&mut download.file_name);
-                Ok((mem::take(download.url_mut().inner_mut()), file_analyzer))
+                Ok((download.url().clone(), file_analyzer))
             },
         ))
         .buffer_unordered(thread::available_parallelism().map_or(1, NonZeroUsize::get))
@@ -132,6 +131,7 @@ mod tests {
             Architecture, Installer, InstallerType, NestedInstallerFiles, NestedInstallerType,
             Scope,
         },
+        url::DecodedUrl,
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -164,6 +164,44 @@ mod tests {
             ],
         )?;
         Ok(msi)
+    }
+
+    #[tokio::test]
+    async fn preserves_distinct_overrides_for_the_same_url() -> Result<()> {
+        let mut files = Downloads::default();
+        for scope in ["user", "machine"] {
+            let mut file = tempfile::tempfile()?;
+            file.write_all(
+                &msi_with_properties(&[("ALLUSERS", "1")])?
+                    .into_inner()?
+                    .into_inner(),
+            )?;
+            file.rewind()?;
+            files.extend([DownloadedFile {
+                file,
+                download: Download {
+                    url: format!("https://example.com/app.msi|Scope={scope}").parse()?,
+                    file_name: "app.msi".into(),
+                    response: None,
+                },
+                sha_256: Sha256String::default(),
+                last_modified: None,
+            }]);
+        }
+        let results = files.analyze(None).await?;
+        let scopes = results
+            .into_values()
+            .map(|analysis| {
+                analysis
+                    .into_installers()
+                    .remove(0)
+                    .into_installer()
+                    .scope
+                    .unwrap()
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(scopes, BTreeSet::from([Scope::User, Scope::Machine]));
+        Ok(())
     }
 
     #[rstest::rstest]
@@ -356,7 +394,7 @@ mod tests {
             Some(NestedInstallerType::Msi)
         );
         let candidates = HashMap::from([(
-            url.clone(),
+            url.inner().clone(),
             analyzer
                 .zip
                 .as_ref()
@@ -370,7 +408,7 @@ mod tests {
 
         assert_eq!(manifest.installers.len(), 1);
         assert_eq!(manifest.installers[0].architecture, expected_architecture);
-        assert_eq!(manifest.installers[0].url, url);
+        assert_eq!(manifest.installers[0].url, url.into_inner());
         assert_eq!(
             manifest.nested_installer_type,
             Some(NestedInstallerType::Msi)

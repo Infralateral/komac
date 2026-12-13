@@ -164,6 +164,7 @@ impl UpdateVersion {
         let mut installer_results = Vec::new();
         let mut possible_installer_files = HashMap::new();
         for (url, mut analyzer) in download_results {
+            let url = url.into_inner();
             if let Some(zip) = analyzer.zip.take() {
                 possible_installer_files.insert(url.clone(), zip.possible_installer_files);
             }
@@ -206,7 +207,7 @@ impl UpdateVersion {
             }
         }
 
-        manifests.update(
+        let overrides = manifests.update(
             &self.version,
             &installer_results,
             &possible_installer_files,
@@ -216,7 +217,7 @@ impl UpdateVersion {
 
         manifests
             .installer
-            .normalize_installers(&manifests.default_locale);
+            .normalize_with_overrides(&manifests.default_locale, &overrides);
 
         let mut changes = manifests.create(
             &self.identifier,
