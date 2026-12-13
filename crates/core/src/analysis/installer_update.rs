@@ -1,5 +1,7 @@
 use winget_types::installer::{ElevationRequirement, Installer, Scope};
 
+use crate::manifests::InstallerOverrides;
+
 /// An unknown value can inherit a manifest default. An explicit removal cannot.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub enum Optional<T> {
@@ -36,6 +38,7 @@ impl<T> Optional<T> {
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
 pub struct InstallerUpdate {
     pub installer: Installer,
+    pub overrides: InstallerOverrides,
     pub scope: Optional<Scope>,
     pub elevation_requirement: Optional<ElevationRequirement>,
 }
@@ -60,6 +63,7 @@ impl InstallerExt for Installer {
         self.elevation_requirement = None;
         InstallerUpdate {
             installer: self,
+            overrides: InstallerOverrides::default(),
             scope: scope.into(),
             elevation_requirement: elevation_requirement.into(),
         }
@@ -75,6 +79,25 @@ impl From<Installer> for InstallerUpdate {
 }
 
 impl InstallerUpdate {
+    pub fn apply_overrides(&mut self, overrides: &InstallerOverrides) {
+        self.overrides = overrides.clone();
+        overrides.apply(&mut self.installer);
+        if overrides.contains("Scope") {
+            self.scope = self
+                .installer
+                .scope
+                .take()
+                .map_or(Optional::Unset, Optional::Some);
+        }
+        if overrides.contains("ElevationRequirement") {
+            self.elevation_requirement = self
+                .installer
+                .elevation_requirement
+                .take()
+                .map_or(Optional::Unset, Optional::Some);
+        }
+    }
+
     #[must_use]
     pub fn into_installer(self) -> Installer {
         self.resolve(None, None)
@@ -87,6 +110,7 @@ impl InstallerUpdate {
     ) -> Installer {
         self.installer.scope = self.scope.resolve(scope);
         self.installer.elevation_requirement = self.elevation_requirement.resolve(elevation);
+        self.overrides.apply(&mut self.installer);
         self.installer
     }
 }

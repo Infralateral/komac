@@ -5,21 +5,31 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, de};
-use url::ParseError;
+use serde_json::Value;
 use winget_types::{installer::Architecture, url::DecodedUrl};
+
+use super::InstallerOverrides;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ParseError {
+    #[error(transparent)]
+    Url(#[from] url::ParseError),
+    #[error("{0}")]
+    Overrides(String),
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub struct Url {
     inner: DecodedUrl,
     original: url::Url,
-    override_architecture: Option<Architecture>,
+    pub overrides: InstallerOverrides,
 }
 
 impl Url {
     #[inline]
     #[must_use]
-    pub const fn override_architecture(&self) -> Option<Architecture> {
-        self.override_architecture
+    pub fn override_architecture(&self) -> Option<Architecture> {
+        self.overrides.architecture()
     }
 
     #[inline]
@@ -82,12 +92,46 @@ impl FromStr for Url {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (url, architecture) = s.rsplit_once('|').unwrap_or((s, ""));
+        Self::with_overrides(s, [])
+    }
+}
 
+impl Url {
+    pub fn with_overrides(
+        s: &str,
+        extra: impl IntoIterator<Item = (String, Value)>,
+    ) -> Result<Self, ParseError> {
+        let mut parts = s.split('|');
+        let url = parts.next().unwrap_or_default();
+        let mut entries = Vec::new();
+        for part in parts {
+            let (key, raw) = part.split_once('=').unwrap_or(("Architecture", part));
+            let value = if key.eq_ignore_ascii_case("Architecture") {
+                let arch = raw.parse::<Architecture>().map_err(|_| {
+                    ParseError::Overrides(format!("Invalid installer architecture {raw:?}"))
+                })?;
+                Value::String(arch.to_string())
+            } else if raw.is_empty() {
+                return Err(ParseError::Overrides(format!("Missing value for {key}")));
+            } else if key.eq_ignore_ascii_case("ProductCode") && raw.starts_with('{') {
+                Value::String(raw.to_owned())
+            } else if raw.starts_with(['[', '{', '"']) || matches!(raw, "false" | "true" | "null") {
+                serde_json::from_str(raw)
+                    .map_err(|e| ParseError::Overrides(format!("Invalid {key}: {e}")))?
+            } else {
+                Value::String(raw.to_owned())
+            };
+            entries.push((key.to_owned(), value));
+        }
+        // Structured Node inputs take precedence over URL suffixes.
+        for (key, value) in extra {
+            entries.retain(|(name, _)| !name.eq_ignore_ascii_case(&key));
+            entries.push((key, value));
+        }
         Ok(Self {
             inner: url.parse()?,
             original: url.parse()?,
-            override_architecture: architecture.parse().ok(),
+            overrides: InstallerOverrides::parse(entries).map_err(ParseError::Overrides)?,
         })
     }
 }
@@ -109,7 +153,7 @@ impl From<DecodedUrl> for Url {
         Self {
             inner: url,
             original,
-            override_architecture: None,
+            overrides: InstallerOverrides::default(),
         }
     }
 }

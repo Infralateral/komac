@@ -88,21 +88,27 @@ pub fn match_installers(
     previous_installers: &[Installer],
     new_installers: &[InstallerUpdate],
 ) -> HashMap<Installer, InstallerUpdate> {
-    let found_architectures = new_installers
+    // A URL can be supplied more than once with different explicit values.
+    // Only use filename hints for fields the caller left to detection.
+    let candidates = new_installers
         .iter()
-        .filter_map(|update| {
-            let url = &update.installer.url;
-            Architecture::from_url(url.as_str()).map(|architecture| (url, architecture))
+        .map(|update| {
+            let url = update.installer.url.as_str();
+            let architecture = if update.overrides.contains("Architecture") {
+                None
+            } else {
+                Architecture::from_url(url)
+            };
+            let scope = if update.overrides.contains("Scope") {
+                None
+            } else {
+                Scope::find_in(url)
+            };
+            (update, architecture, scope)
         })
-        .collect::<HashMap<_, _>>();
-
-    let found_scopes = new_installers
-        .iter()
-        .filter_map(|update| {
-            let url = &update.installer.url;
-            Scope::find_in(url.as_str()).map(|scope| (url, scope))
-        })
-        .collect::<HashMap<_, _>>();
+        .collect::<Vec<_>>();
+    let any_architecture = candidates.iter().any(|(_, arch, _)| arch.is_some());
+    let any_scope = candidates.iter().any(|(_, _, scope)| scope.is_some());
 
     previous_installers
         .iter()
@@ -130,24 +136,22 @@ pub fn match_installers(
             let mut best_identity_match = (false, false);
             let mut best_match = None;
 
-            for update in new_installers {
+            for &(update, url_architecture, url_scope) in &candidates {
                 let new_installer = &update.installer;
                 let installer_url = &new_installer.url;
                 // A different format or an explicitly different URL variant cannot
                 // replace this entry. Unknown variants remain eligible for shared
                 // installers whose stub architecture or default scope may differ.
                 if FileExtension::from_url(installer_url) != previous_extension
-                    || found_architectures
-                        .get(installer_url)
-                        .is_some_and(|architecture| {
-                            *architecture != Architecture::Neutral
-                                && previous_installer.architecture != Architecture::Neutral
-                                && *architecture != previous_installer.architecture
-                        })
-                    || found_scopes.get(installer_url).is_some_and(|scope| {
+                    || url_architecture.is_some_and(|architecture| {
+                        architecture != Architecture::Neutral
+                            && previous_installer.architecture != Architecture::Neutral
+                            && architecture != previous_installer.architecture
+                    })
+                    || url_scope.is_some_and(|scope| {
                         previous_installer
                             .scope
-                            .is_some_and(|previous| previous != *scope)
+                            .is_some_and(|previous| previous != scope)
                     })
                 {
                     continue;
@@ -162,8 +166,7 @@ pub fn match_installers(
                 if new_installer.architecture == previous_installer.architecture {
                     score += 1.0;
                 }
-                if found_architectures.get(installer_url) == Some(&previous_installer.architecture)
-                {
+                if url_architecture == Some(previous_installer.architecture) {
                     score += 1.0;
                 }
                 if new_installer.r#type == previous_installer.r#type {
@@ -181,10 +184,8 @@ pub fn match_installers(
                     new_installer.url.as_str(),
                 );
 
-                let is_new_architecture = !found_architectures.is_empty()
-                    && !found_architectures.contains_key(installer_url);
-                let is_new_scope =
-                    !found_scopes.is_empty() && !found_scopes.contains_key(installer_url);
+                let is_new_architecture = any_architecture && url_architecture.is_none();
+                let is_new_scope = any_scope && url_scope.is_none();
 
                 // Release directories can change while artifact names stay stable. Preserve
                 // that identity even when generic EXE analysis changes the detected type.
@@ -269,6 +270,28 @@ mod tests {
         analysis::InstallerUpdate,
         match_installers::{match_installers, unmatched_installers},
     };
+
+    #[test]
+    fn explicit_overrides_supersede_conflicting_filename_hints() {
+        let previous = Installer {
+            architecture: Architecture::X64,
+            scope: Some(Scope::Machine),
+            url: "https://example.com/app.exe".parse().unwrap(),
+            ..Installer::default()
+        };
+        let url: crate::manifests::Url = "https://example.com/app-user-x86.exe|x64|Scope=machine"
+            .parse()
+            .unwrap();
+        let mut update = InstallerUpdate::from(Installer {
+            url: url.inner().clone(),
+            ..Installer::default()
+        });
+        update.apply_overrides(&url.overrides);
+        assert_eq!(
+            match_installers(from_ref(&previous), from_ref(&update)).get(&previous),
+            Some(&update)
+        );
+    }
 
     #[rstest]
     #[case::wrapper_to_direct("app.exe/download", "app.exe")]

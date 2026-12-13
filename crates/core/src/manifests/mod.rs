@@ -4,6 +4,7 @@ use std::{
 };
 
 use camino::Utf8PathBuf;
+pub use overrides::InstallerOverrides;
 use serde::Serialize;
 pub use url::Url;
 use winget_types::{
@@ -26,6 +27,7 @@ use crate::{
 };
 
 pub mod manifest;
+mod overrides;
 mod url;
 
 pub struct Manifests {
@@ -105,9 +107,10 @@ impl Manifests {
         possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
         github_values: &mut Option<GitHubValues>,
         release_notes_url: Option<&ReleaseNotesUrl>,
-    ) {
+    ) -> Vec<InstallerOverrides> {
         self.installer.package_version.clone_from(version);
-        self.installer
+        let overrides = self
+            .installer
             .update_installers(installers, possible_installer_files);
 
         self.default_locale
@@ -118,6 +121,7 @@ impl Manifests {
         });
 
         self.version.update(version);
+        overrides
     }
 }
 
