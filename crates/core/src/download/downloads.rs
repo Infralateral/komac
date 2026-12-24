@@ -1,10 +1,4 @@
-use std::{
-    collections::HashMap,
-    io::{Read, Seek},
-    mem,
-    num::NonZeroUsize,
-    thread,
-};
+use std::{collections::HashMap, fs::File, mem, num::NonZeroUsize, thread};
 
 use color_eyre::Result;
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -13,7 +7,7 @@ use winget_types::installer::InstallerManifest;
 
 use super::DownloadedFile;
 use crate::{
-    analysis::{Analyzer, installers::font::FontAnalysis},
+    analysis::{Analyzer, FontAnalysis, Zip},
     manifests::Url,
     traits::{InstallerManifestExt, fix_relative_paths},
 };
@@ -38,7 +32,15 @@ impl Downloads {
     pub async fn analyze(
         &mut self,
         manifest: Option<&InstallerManifest>,
-    ) -> Result<HashMap<Url, Analyzer<'_, impl Read + Seek + use<>>>> {
+    ) -> Result<HashMap<Url, Analyzer<'_, File>>> {
+        self.analyze_with_zip_selection(manifest, |_| Ok(())).await
+    }
+
+    pub async fn analyze_with_zip_selection(
+        &mut self,
+        manifest: Option<&InstallerManifest>,
+        select: impl Fn(&mut Zip<&mut File>) -> Result<()> + Copy,
+    ) -> Result<HashMap<Url, Analyzer<'_, File>>> {
         stream::iter(self.0.iter_mut().map(
             |DownloadedFile {
                  file,
@@ -88,6 +90,14 @@ impl Downloads {
                     if !matched.is_empty() {
                         file_analyzer.installers =
                             matched.into_iter().map(|entry| entry.update).collect();
+                    }
+                }
+                if let Some(zip) = &mut file_analyzer.zip
+                    && !overrides.contains("NestedInstallerFiles")
+                {
+                    select(zip)?;
+                    if !zip.installers.is_empty() {
+                        file_analyzer.installers = mem::take(&mut zip.installers);
                     }
                 }
                 for update in &mut file_analyzer.installers {
@@ -422,6 +432,44 @@ mod tests {
                 .relative_file_path,
             "redist\\GameInputRedist.msi"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_zip_payload_supplies_architecture() -> Result<()> {
+        let mut file = tempfile::tempfile()?;
+        let mut msi = msi_with_properties(&[])?;
+        msi.summary_info_mut().set_arch("Arm64");
+        let mut writer = ZipWriter::new(&mut file);
+        writer.start_file("setup.msi", SimpleFileOptions::default())?;
+        writer.write_all(&msi.into_inner()?.into_inner())?;
+        writer.start_file("helper.exe", SimpleFileOptions::default())?;
+        writer.finish()?;
+        file.rewind()?;
+        let sha_256 = Sha256String::hash_from_reader(&mut file)?;
+        file.rewind()?;
+        let mut files = Downloads::new([DownloadedFile {
+            file,
+            download: Download {
+                url: "https://example.com/setup.zip".parse()?,
+                file_name: "setup.zip".into(),
+                response: None,
+            },
+            sha_256,
+            last_modified: None,
+        }]);
+        let results = files
+            .analyze_with_zip_selection(None, |zip| {
+                zip.select_paths(&["setup.msi".into()], |_| Ok(None))
+            })
+            .await?;
+        let installer = &results.values().next().unwrap().installers[0].installer;
+        assert_eq!(installer.architecture, Architecture::Arm64);
+        assert_eq!(
+            installer.nested_installer_type,
+            Some(NestedInstallerType::Msi)
+        );
+        assert_eq!(installer.sha_256, sha_256);
         Ok(())
     }
 

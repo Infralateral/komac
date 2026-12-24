@@ -218,7 +218,30 @@ impl NewVersion {
         let downloader = Downloader::new_with_concurrent(self.concurrent_downloads)?;
         let mut files =
             crate::download_progress::download(&downloader, urls.iter().cloned()).await?;
-        let mut download_results = files.analyze(None).await?;
+        let mut download_results = files
+            .analyze_with_zip_selection(None, |zip| {
+                if non_interactive {
+                    zip.select_all()?;
+                } else if !zip.possible_installer_files.is_empty() {
+                    let chosen = MultiSelect::new(
+                        &fl!("prompt-nested-files"),
+                        std::mem::take(&mut zip.possible_installer_files),
+                    )
+                    .with_validator(min_length!(1))
+                    .prompt()
+                    .map_err(handle_inquire_error)?;
+                    zip.select_paths(&chosen, |path| {
+                        CustomType::new(&fl!(
+                            "prompt-nested-portable-command-alias",
+                            path = path.as_str()
+                        ))
+                        .prompt_skippable()
+                        .map_err(|error| handle_inquire_error(error).into())
+                    })?;
+                }
+                Ok(())
+            })
+            .await?;
 
         let mut installers = Vec::new();
         let mut overrides = Vec::new();
@@ -259,40 +282,6 @@ impl NewVersion {
                     .any(|update| update.installer.r#type == Some(InstallerType::Portable))
             {
                 custom = optional_prompt::<CustomSwitch, &str>(None, None)?;
-            }
-            if let Some(zip) = &mut analyzer.zip
-                && !url.overrides.contains("NestedInstallerFiles")
-            {
-                if non_interactive {
-                    zip.select_all()?;
-                } else if !zip.possible_installer_files.is_empty() {
-                    let chosen = MultiSelect::new(
-                        &fl!("prompt-nested-files"),
-                        std::mem::take(&mut zip.possible_installer_files),
-                    )
-                    .with_validator(min_length!(1))
-                    .prompt()
-                    .map_err(handle_inquire_error)?;
-                    zip.select_paths(&chosen, |path| {
-                        CustomType::new(&fl!(
-                            "prompt-nested-portable-command-alias",
-                            path = path.as_str()
-                        ))
-                        .prompt_skippable()
-                        .map_err(|error| handle_inquire_error(error).into())
-                    })?;
-                }
-                for (update, selected) in analyzer.installers.iter_mut().zip(zip.installers.iter())
-                {
-                    update.scope = selected.scope;
-                    update.elevation_requirement = selected.elevation_requirement;
-                    update.installer.nested_installer_type =
-                        selected.installer.nested_installer_type;
-                    update
-                        .installer
-                        .nested_installer_files
-                        .clone_from(&selected.installer.nested_installer_files);
-                }
             }
             let switches = Switches::builder()
                 .maybe_silent(silent)
