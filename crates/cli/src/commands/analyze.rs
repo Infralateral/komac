@@ -1,15 +1,10 @@
-use std::{
-    fs::File,
-    io,
-    io::{Read, Seek, SeekFrom},
-};
+use std::{fs::File, io::Seek};
 
 use anstream::stdout;
 use camino::{Utf8Path, Utf8PathBuf};
 use clap::Parser;
 use color_eyre::{Result, eyre::ensure};
 use serde::Serialize;
-use sha2::{Digest, Sha256, digest::Output};
 use winget_types::{Sha256String, installer::Installer};
 
 use crate::{
@@ -58,14 +53,13 @@ impl Analyze {
             .file_path
             .file_name()
             .unwrap_or_else(|| self.file_path.as_str());
-        let sha_256 = self
-            .hash
-            .then(|| {
-                let sha_256 = Sha256String::from_digest(&sha256_digest(&mut file)?);
-                file.seek(SeekFrom::Start(0))?;
-                Ok::<_, io::Error>(sha_256)
-            })
-            .transpose()?;
+        let sha256 = if self.hash {
+            let digest = Sha256String::hash_from_reader(&mut file)?;
+            file.rewind()?;
+            Some(digest)
+        } else {
+            None
+        };
 
         let analyzer = Analyzer::new(&mut file, file_name, FontAnalysis::Full)?;
         let mut installers = analyzer
@@ -73,9 +67,9 @@ impl Analyze {
             .into_iter()
             .map(InstallerUpdate::into_installer)
             .collect::<Vec<_>>();
-        if let Some(sha_256) = sha_256 {
+        if let Some(sha256) = sha256 {
             for installer in &mut installers {
-                installer.sha_256 = sha_256;
+                installer.sha_256 = sha256;
             }
         }
         let yaml = match (
@@ -126,21 +120,6 @@ struct AnalyzeMultiOutput<'a> {
 struct AnalyzeFontOutput<'a> {
     font_info: &'a FontInfo,
     installer: &'a Installer,
-}
-
-fn sha256_digest<R: Read>(mut reader: R) -> io::Result<Output<Sha256>> {
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0; 64 * 1024];
-
-    loop {
-        let count = reader.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        digest.update(&buffer[..count]);
-    }
-
-    Ok(digest.finalize())
 }
 
 fn is_valid_file(path: &str) -> Result<Utf8PathBuf> {
