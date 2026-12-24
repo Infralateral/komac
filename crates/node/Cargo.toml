@@ -20,8 +20,8 @@ color-eyre.workspace = true
 core = { workspace = true, features = ["native-tls"] }
 futures-util.workspace = true
 indexmap.workspace = true
-napi = { version = "3.16.2", features = ["async", "serde-json"] }
-napi-derive = "3.7.1"
+napi = { version = "3.18.0", features = ["async", "serde-json"] }
+napi-derive = "3.9.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 secrecy.workspace = true
 serde-saphyr.workspace = true
@@ -31,5 +31,5 @@ tokio.workspace = true
 winget-types.workspace = true
 
 [build-dependencies]
-napi-build = "2.6.0"
+napi-build = "2.8.0"
 windows_exe_info.workspace = true
