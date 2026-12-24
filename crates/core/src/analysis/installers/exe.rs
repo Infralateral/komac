@@ -3,12 +3,12 @@ use std::io::Cursor;
 use color_eyre::Result;
 use inno::{Inno, InnoInner, error::InnoError};
 use tracing::warn;
-use winget_types::installer::{Architecture, Installer, InstallerType};
+use winget_types::installer::{Architecture, InstallerType, PartialInstaller};
 
 use super::{super::Installers, AdvancedInstaller, Burn, Nsis, ReadSeek, Squirrel};
 use crate::{
     analysis::{
-        InstallerUpdate, PeInfo,
+        InstallerAnalysis, PeInfo,
         installers::{
             advanced::AdvancedInstallerError,
             burn::BurnError,
@@ -40,7 +40,7 @@ pub enum ExeType {
     Inno(Box<InnoInner>),
     Nsis(Nsis),
     Squirrel(Squirrel),
-    Generic(Box<Installer>),
+    Generic(Box<PartialInstaller>),
 }
 
 impl Exe {
@@ -185,8 +185,8 @@ impl Exe {
         }
 
         Ok(Self {
-            r#type: ExeType::Generic(Box::new(Installer {
-                architecture: pe.winget_architecture(),
+            r#type: ExeType::Generic(Box::new(PartialInstaller {
+                architecture: Some(pe.winget_architecture()),
                 r#type: if setup_archive
                     || string_table.is_some_and(|mut table| {
                         [ORIGINAL_FILENAME, FILE_DESCRIPTION]
@@ -202,7 +202,7 @@ impl Exe {
                 } else {
                     Some(InstallerType::Portable)
                 },
-                ..Installer::default()
+                ..Default::default()
             })),
             legal_copyright,
             product_name,
@@ -215,7 +215,7 @@ impl Exe {
 }
 
 impl Installers for Exe {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         match &self.r#type {
             ExeType::AdvancedInstaller(advanced) => advanced.installers(),
             ExeType::Burn(burn) => burn.installers(),

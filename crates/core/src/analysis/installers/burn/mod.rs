@@ -16,15 +16,15 @@ use thiserror::Error;
 use tracing::debug;
 use uuid::Uuid;
 use winget_types::installer::{
-    AppsAndFeaturesEntries, AppsAndFeaturesEntry, Architecture, InstallationMetadata, Installer,
-    InstallerType, Scope,
+    AppsAndFeaturesEntries, AppsAndFeaturesEntry, Architecture, InstallationMetadata,
+    InstallerType, PartialInstaller, Scope,
 };
 use wix_burn_stub::WixBurnStub;
 
 use super::msi::Msi;
 use crate::{
     analysis::{
-        InstallerExt, InstallerUpdate, Installers, Optional,
+        InstallerAnalysis, Installers, Optional,
         installers::{
             burn::manifest::WixBundleScope,
             pe::{
@@ -139,7 +139,7 @@ impl Burn {
 }
 
 impl Installers for Burn {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         if let Some(ref msi) = self.msi {
             let mut installers = msi.installers();
             for update in &mut installers {
@@ -183,56 +183,72 @@ impl Installers for Burn {
             .filter(|msi_package| msi_package.evaluate_install_condition(&variables))
             .collect::<Vec<_>>();
 
-        let mut apps_and_features_entries = AppsAndFeaturesEntries::from(
-            AppsAndFeaturesEntry::builder()
-                .display_name(manifest.registration.arp.display_name())
-                .maybe_publisher(manifest.registration.arp.publisher())
-                .display_version(manifest.registration.arp.display_version().clone())
-                .product_code(
-                    manifest
-                        .registration
-                        .code()
-                        .encode_upper(&mut Uuid::encode_buffer())
-                        .to_string(),
-                )
-                .maybe_upgrade_code(manifest.related_bundles.first().map(|bundle| {
-                    bundle
-                        .code()
-                        .encode_upper(&mut Uuid::encode_buffer())
-                        .to_string()
-                }))
-                .maybe_installer_type((!msi_packages.is_empty()).then_some(InstallerType::Burn))
-                .build(),
-        );
+        let mut apps_and_features_entries = AppsAndFeaturesEntries::from(AppsAndFeaturesEntry {
+            display_name: manifest.registration.arp.display_name().parse().ok(),
+            publisher: manifest
+                .registration
+                .arp
+                .publisher()
+                .and_then(|value| value.parse().ok()),
+            display_version: manifest
+                .registration
+                .arp
+                .display_version()
+                .clone()
+                .try_into()
+                .ok(),
+            product_code: manifest
+                .registration
+                .code()
+                .encode_upper(&mut Uuid::encode_buffer())
+                .parse()
+                .ok(),
+            upgrade_code: manifest.related_bundles.first().and_then(|bundle| {
+                bundle
+                    .code()
+                    .encode_upper(&mut Uuid::encode_buffer())
+                    .parse()
+                    .ok()
+            }),
+            installer_type: (!msi_packages.is_empty()).then_some(InstallerType::Burn),
+        });
 
         for msi_package in msi_packages {
-            apps_and_features_entries.push(
-                AppsAndFeaturesEntry::builder()
-                    .maybe_display_name(
-                        msi_package.provides.iter().find_map(Provides::display_name),
-                    )
-                    .maybe_publisher(manifest.registration.arp.publisher())
-                    .product_code(msi_package.product_code())
-                    .maybe_upgrade_code(msi_package.upgrade_code())
-                    .installer_type(
-                        if manifest.payloads.iter().any(|payload| {
-                            payload.id() == msi_package.id()
-                                && payload
-                                    .container
-                                    .as_deref()
-                                    .is_some_and(|container| container.starts_with("Wix"))
-                        }) {
-                            InstallerType::Wix
-                        } else {
-                            InstallerType::Msi
-                        },
-                    )
-                    .build(),
-            );
+            let entry = AppsAndFeaturesEntry {
+                display_name: msi_package
+                    .provides
+                    .iter()
+                    .find_map(Provides::display_name)
+                    .and_then(|v| v.parse().ok()),
+                publisher: manifest
+                    .registration
+                    .arp
+                    .publisher()
+                    .and_then(|v| v.parse().ok()),
+                product_code: msi_package.product_code().parse().ok(),
+                upgrade_code: msi_package.upgrade_code().and_then(|v| v.parse().ok()),
+                installer_type: Some(
+                    if manifest.payloads.iter().any(|payload| {
+                        payload.id() == msi_package.id()
+                            && payload
+                                .container
+                                .as_deref()
+                                .is_some_and(|container| container.starts_with("Wix"))
+                    }) {
+                        InstallerType::Wix
+                    } else {
+                        InstallerType::Msi
+                    },
+                ),
+                ..Default::default()
+            };
+            if apps_and_features_entries.push(entry).is_err() {
+                break;
+            }
         }
 
-        let installer = Installer {
-            architecture: self.architecture,
+        let installer = PartialInstaller {
+            architecture: Some(self.architecture),
             r#type: Some(InstallerType::Burn),
             apps_and_features_entries,
             installation_metadata: manifest
@@ -242,13 +258,10 @@ impl Installers for Burn {
                     (variable.id() == "InstallFolder").then(|| variable.resolved_value())?
                 })
                 .filter(|value| !value.contains(['[', ']']))
-                .map(|install_folder| {
-                    InstallationMetadata::new_install_location(winget_types::PathBuf::from(
-                        install_folder.as_ref(),
-                    ))
-                })
+                .and_then(|folder| winget_types::BoundedPath::new(folder.as_ref()).ok())
+                .map(InstallationMetadata::new_install_location)
                 .unwrap_or_default(),
-            ..Installer::default()
+            ..Default::default()
         };
         let scope = match manifest.registration.scope() {
             WixBundleScope::Machine => Optional::Some(Scope::Machine),
@@ -256,6 +269,6 @@ impl Installers for Burn {
             WixBundleScope::User => Optional::Unset,
             WixBundleScope::MachineOrUser | WixBundleScope::UserOrMachine => Optional::None,
         };
-        vec![installer.update(scope, None)]
+        vec![InstallerAnalysis::new(installer, scope, None)]
     }
 }

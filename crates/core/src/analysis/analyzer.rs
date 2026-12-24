@@ -12,7 +12,7 @@ use winget_types::{
 
 use super::{FontInfo, PeInfo};
 use crate::analysis::{
-    InstallerUpdate, Installers,
+    InstallerAnalysis, Installers,
     extensions::FileExtension,
     installers::{
         Exe, Font, Msi, Zip,
@@ -21,7 +21,7 @@ use crate::analysis::{
     },
 };
 
-pub struct Analyzer<'reader, R: Read + Seek> {
+pub struct Analyzer<'reader, R: Read + Seek, T = InstallerAnalysis> {
     pub file_name: String,
     pub copyright: Option<Copyright>,
     pub package_name: Option<PackageName>,
@@ -31,7 +31,7 @@ pub struct Analyzer<'reader, R: Read + Seek> {
     pub font_version: Option<String>,
     pub font_info: Option<FontInfo>,
     pub pe_info: Option<PeInfo>,
-    pub installers: Vec<InstallerUpdate>,
+    pub installers: Vec<T>,
     pub zip: Option<Zip<&'reader mut R>>,
 }
 
@@ -151,9 +151,34 @@ impl<'reader, R: Read + Seek> Analyzer<'reader, R> {
         })
     }
 
+    pub(crate) fn map_installers<T>(
+        self,
+        map: impl FnMut(InstallerAnalysis) -> Result<T>,
+    ) -> Result<Analyzer<'reader, R, T>> {
+        Ok(Analyzer {
+            installers: self
+                .installers
+                .into_iter()
+                .map(map)
+                .collect::<Result<_>>()?,
+            file_name: self.file_name,
+            copyright: self.copyright,
+            package_name: self.package_name,
+            publisher: self.publisher,
+            file_version: self.file_version,
+            product_version: self.product_version,
+            font_version: self.font_version,
+            font_info: self.font_info,
+            pe_info: self.pe_info,
+            zip: self.zip,
+        })
+    }
+}
+
+impl<R: Read + Seek, T> Analyzer<'_, R, T> {
     /// Consumes the [`Analyzer`], returning the inner installers.
     #[must_use]
-    pub fn into_installers(self) -> Vec<InstallerUpdate> {
+    pub fn into_installers(self) -> Vec<T> {
         self.installers
     }
 }

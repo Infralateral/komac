@@ -332,7 +332,7 @@ impl LocaleExt for DefaultLocaleManifest {
         if self.publisher_url.is_none() {
             self.publisher_url = github_values
                 .as_mut()
-                .map(|values| mem::take(&mut values.publisher_url));
+                .map(|values| values.publisher_url.clone());
         }
         if self.publisher_support_url.is_none() {
             self.publisher_support_url = github_values

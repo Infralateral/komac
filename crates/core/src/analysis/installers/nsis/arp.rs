@@ -87,15 +87,14 @@ pub fn from_literal_writes(
     if name.is_none() && version.is_none() && publisher.is_none() {
         return AppsAndFeaturesEntries::default();
     }
-    std::iter::once(
-        AppsAndFeaturesEntry::builder()
-            .product_code(code)
-            .maybe_display_name(name)
-            .maybe_display_version(version)
-            .maybe_publisher(publisher)
-            .build(),
-    )
-    .collect()
+    AppsAndFeaturesEntry {
+        product_code: code.parse().ok(),
+        display_name: name.as_deref().and_then(|value| value.parse().ok()),
+        display_version: version.as_deref().and_then(|value| value.parse().ok()),
+        publisher: publisher.as_deref().and_then(|value| value.parse().ok()),
+        ..Default::default()
+    }
+    .into()
 }
 
 #[cfg(test)]

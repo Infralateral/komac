@@ -2,10 +2,10 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use camino::Utf8PathBuf;
 use thiserror::Error;
-use winget_types::installer::{Architecture, Installer, InstallerType};
+use winget_types::installer::{Architecture, InstallerType, PartialInstaller};
 
 use super::super::Installers;
-use crate::analysis::{FontInfo, InstallerUpdate};
+use crate::analysis::{FontInfo, InstallerAnalysis};
 
 /// <https://learn.microsoft.com/en-us/typography/opentype/spec/otff#organization-of-an-opentype-font>
 const TRUETYPE_SIGNATURE: [u8; 4] = [0x00, 0x01, 0x00, 0x00];
@@ -98,11 +98,11 @@ pub enum FontAnalysis {
 }
 
 impl Installers for Font {
-    fn installers(&self) -> Vec<InstallerUpdate> {
-        let installer = Installer {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
+        let installer = PartialInstaller {
             r#type: Some(InstallerType::Font),
-            architecture: Architecture::Neutral,
-            ..Installer::default()
+            architecture: Some(Architecture::Neutral),
+            ..Default::default()
         };
         vec![installer.into()]
     }
@@ -141,6 +141,11 @@ mod tests {
     fn parses_sfnt_name_table() {
         let bytes = sfnt_with_version("Version 3.206");
         let font = Font::new(Cursor::new(bytes), "example.ttf", FontAnalysis::Full).unwrap();
+        let installer = font.installers().remove(0).into_installer();
+        assert_eq!(
+            serde_json::to_value(installer).unwrap(),
+            serde_json::json!({"InstallerType": "font"})
+        );
         let info = font.info.unwrap();
         let value = serde_json::to_value(&info).unwrap();
 

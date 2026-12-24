@@ -9,7 +9,7 @@ pub use package_path::PackagePath;
 use rand::RngExt;
 use uuid::Uuid;
 use winget_types::{
-    LanguageTag, Manifest, ManifestType, PackageIdentifier, PackageVersion, url::DecodedUrl,
+    LanguageTag, Manifest, ManifestType, PackageIdentifier, PackageVersion, url::HttpUrl,
 };
 
 use crate::{build_info, update_state::UpdateState};
@@ -63,6 +63,7 @@ pub fn is_manifest_file<M: Manifest>(
                 })
             })
         }
+        _ => false,
     }
 }
 
@@ -72,7 +73,7 @@ pub fn pull_request_body(
     alternative_text: Option<&str>,
     #[builder(default)] automated: bool,
     _created_with: Option<&str>,
-    _created_with_url: Option<&DecodedUrl>,
+    _created_with_url: Option<&HttpUrl>,
 ) -> String {
     const EMOJIS: [&str; 10] = ["🌌", "🌠", "⭐", "✨", "🌟", "☄️", "🚀", "🛰️", "🌠", "🔭"];
 

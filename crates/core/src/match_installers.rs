@@ -263,7 +263,7 @@ mod tests {
             Architecture, ElevationRequirement, Installer, InstallerType, NestedInstallerType,
             Scope,
         },
-        url::DecodedUrl,
+        url::HttpUrl,
     };
 
     use crate::{
@@ -274,18 +274,21 @@ mod tests {
     #[test]
     fn explicit_overrides_supersede_conflicting_filename_hints() {
         let previous = Installer {
-            architecture: Architecture::X64,
             scope: Some(Scope::Machine),
-            url: "https://example.com/app.exe".parse().unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let url: crate::manifests::Url = "https://example.com/app-user-x86.exe|x64|Scope=machine"
             .parse()
             .unwrap();
-        let mut update = InstallerUpdate::from(Installer {
-            url: url.inner().clone(),
-            ..Installer::default()
-        });
+        let mut update = InstallerUpdate::from(Installer::new(
+            Architecture::X64,
+            url.inner().clone(),
+            [0xAB; 32].into(),
+        ));
         update.apply_overrides(&url.overrides);
         assert_eq!(
             match_installers(from_ref(&previous), from_ref(&update)).get(&previous),
@@ -303,12 +306,14 @@ mod tests {
         #[values(false, true)] reverse: bool,
     ) {
         let previous = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Exe),
-            url: format!("https://example.com/v1/{previous_path}")
-                .parse()
-                .unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                format!("https://example.com/v1/{previous_path}")
+                    .parse()
+                    .unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let expected = Installer {
             url: format!("https://example.com/v2/{new_path}")
@@ -317,12 +322,14 @@ mod tests {
             ..previous.clone()
         };
         let portable = Installer {
-            architecture: Architecture::X86,
             r#type: Some(InstallerType::Portable),
-            url: "https://example.com/v2/app-portable.exe/download"
-                .parse()
-                .unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X86,
+                "https://example.com/v2/app-portable.exe/download"
+                    .parse()
+                    .unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let mut candidates = vec![InstallerUpdate::from(expected.clone()), portable.into()];
         if reverse {
@@ -336,24 +343,24 @@ mod tests {
 
     #[test]
     fn test_vscodium() {
-        let installer_x86 = Installer {
-            architecture: Architecture::X86,
-            url: DecodedUrl::from_str("https://www.example.com/file-x86.exe").unwrap(),
-            ..Installer::default()
-        };
+        let installer_x86 = Installer::new(
+            Architecture::X86,
+            HttpUrl::from_str("https://www.example.com/file-x86.exe").unwrap(),
+            [0xAB; 32].into(),
+        );
         let installer_user_x86 = Installer {
             scope: Some(Scope::User),
-            url: DecodedUrl::from_str("https://www.example.com/fileUser-x86.exe").unwrap(),
+            url: HttpUrl::from_str("https://www.example.com/fileUser-x86.exe").unwrap(),
             ..installer_x86.clone()
         };
-        let installer_x64 = Installer {
-            architecture: Architecture::X64,
-            url: DecodedUrl::from_str("https://www.example.com/file-x64.exe").unwrap(),
-            ..Installer::default()
-        };
+        let installer_x64 = Installer::new(
+            Architecture::X64,
+            HttpUrl::from_str("https://www.example.com/file-x64.exe").unwrap(),
+            [0xAB; 32].into(),
+        );
         let installer_user_x64 = Installer {
             scope: Some(Scope::User),
-            url: DecodedUrl::from_str("https://www.example.com/fileUser-x64.exe").unwrap(),
+            url: HttpUrl::from_str("https://www.example.com/fileUser-x64.exe").unwrap(),
             ..installer_x64.clone()
         };
         let previous_machine_x86 = Installer {
@@ -392,18 +399,22 @@ mod tests {
     #[test]
     fn unmatched_scope_variant_is_removed_without_consuming_new_input() {
         let previous = Installer {
-            architecture: Architecture::X64,
             scope: Some(Scope::Machine),
-            url: "https://example.com/v1/app-machine-x64.exe"
-                .parse()
-                .unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/v1/app-machine-x64.exe"
+                    .parse()
+                    .unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let new = Installer {
-            architecture: Architecture::X64,
             scope: Some(Scope::User),
-            url: "https://example.com/v2/app-user-x64.exe".parse().unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/v2/app-user-x64.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
 
         let new = InstallerUpdate::from(new);
@@ -415,21 +426,21 @@ mod tests {
 
     #[test]
     fn identifies_new_installers_without_a_previous_match() {
-        let previous_x64 = Installer {
-            architecture: Architecture::X64,
-            url: DecodedUrl::from_str("https://example.com/app-1.0-x64.exe").unwrap(),
-            ..Installer::default()
-        };
-        let new_x64 = Installer {
-            architecture: Architecture::X64,
-            url: DecodedUrl::from_str("https://example.com/app-2.0-x64.exe").unwrap(),
-            ..Installer::default()
-        };
-        let new_arm64 = Installer {
-            architecture: Architecture::Arm64,
-            url: DecodedUrl::from_str("https://example.com/app-2.0-arm64.exe").unwrap(),
-            ..Installer::default()
-        };
+        let previous_x64 = Installer::new(
+            Architecture::X64,
+            HttpUrl::from_str("https://example.com/app-1.0-x64.exe").unwrap(),
+            [0xAB; 32].into(),
+        );
+        let new_x64 = Installer::new(
+            Architecture::X64,
+            HttpUrl::from_str("https://example.com/app-2.0-x64.exe").unwrap(),
+            [0xAB; 32].into(),
+        );
+        let new_arm64 = Installer::new(
+            Architecture::Arm64,
+            HttpUrl::from_str("https://example.com/app-2.0-arm64.exe").unwrap(),
+            [0xAB; 32].into(),
+        );
         let new_x64 = InstallerUpdate::from(new_x64);
         let new_arm64 = InstallerUpdate::from(new_arm64);
         let new_installers = vec![new_x64.clone(), new_arm64.clone()];
@@ -448,27 +459,34 @@ mod tests {
 
     #[test]
     fn nested_files_do_not_create_an_unmatched_installer() {
-        use std::collections::BTreeSet;
-
         use winget_types::installer::{NestedInstallerFiles, NestedInstallerType};
 
         let nested_file = |path: &str| NestedInstallerFiles {
-            relative_file_path: path.into(),
+            relative_file_path: path.parse().unwrap(),
             portable_command_alias: None,
         };
         let regular = Installer {
-            architecture: Architecture::Neutral,
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Font),
-            nested_installer_files: BTreeSet::from([nested_file("regular.ttf")]),
-            url: DecodedUrl::from_str("https://example.com/fonts.zip").unwrap(),
-            ..Installer::default()
+            nested_installer_files: winget_types::BoundedSet::from([nested_file("regular.ttf")]),
+            ..Installer::new(
+                Architecture::Neutral,
+                HttpUrl::from_str("https://example.com/fonts.zip").unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let bold = Installer {
-            nested_installer_files: BTreeSet::from([nested_file("bold.ttf")]),
+            nested_installer_files: winget_types::BoundedSet::from([nested_file("bold.ttf")]),
             ..regular.clone()
         };
-        let matched = HashMap::from([(Installer::default(), regular.into())]);
+        let matched = HashMap::from([(
+            Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            ),
+            regular.into(),
+        )]);
 
         assert!(unmatched_installers(&matched, &[bold.into()]).is_empty());
     }
@@ -476,10 +494,12 @@ mod tests {
     #[test]
     fn matches_shared_portable_zip_alongside_msixbundle() {
         let new_zip = Installer {
-            architecture: Architecture::Neutral,
             r#type: Some(InstallerType::Zip),
-            url: DecodedUrl::from_str("https://example.com/NanaBox_2.0_Binaries.zip").unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::Neutral,
+                HttpUrl::from_str("https://example.com/NanaBox_2.0_Binaries.zip").unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let mut previous = Vec::new();
         let mut new = vec![InstallerUpdate::from(new_zip.clone())];
@@ -488,17 +508,19 @@ mod tests {
             let previous_zip = Installer {
                 architecture,
                 nested_installer_type: Some(NestedInstallerType::Portable),
-                url: DecodedUrl::from_str("https://example.com/NanaBox_1.0_Binaries.zip").unwrap(),
+                url: HttpUrl::from_str("https://example.com/NanaBox_1.0_Binaries.zip").unwrap(),
                 ..new_zip.clone()
             };
             let previous_msix = Installer {
-                architecture,
                 r#type: Some(InstallerType::Msix),
-                url: DecodedUrl::from_str("https://example.com/NanaBox_1.0.msixbundle").unwrap(),
-                ..Installer::default()
+                ..Installer::new(
+                    architecture,
+                    HttpUrl::from_str("https://example.com/NanaBox_1.0.msixbundle").unwrap(),
+                    [0xAB; 32].into(),
+                )
             };
             let new_msix = Installer {
-                url: DecodedUrl::from_str("https://example.com/NanaBox_2.0.msixbundle").unwrap(),
+                url: HttpUrl::from_str("https://example.com/NanaBox_2.0.msixbundle").unwrap(),
                 ..previous_msix.clone()
             };
             previous.extend([previous_zip.clone(), previous_msix.clone()]);
@@ -517,33 +539,35 @@ mod tests {
     #[test]
     fn prefers_matching_architecture_over_nested_installer_type() {
         let previous_x64 = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Portable),
-            url: DecodedUrl::from_str(
-                "https://example.com/coreutils-0.9.0-x86_64-pc-windows-msvc.zip",
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str("https://example.com/coreutils-0.9.0-x86_64-pc-windows-msvc.zip")
+                    .unwrap(),
+                [0xAB; 32].into(),
             )
-            .unwrap(),
-            ..Installer::default()
         };
         let new_x86 = Installer {
-            architecture: Architecture::X86,
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Portable),
-            url: DecodedUrl::from_str(
-                "https://example.com/coreutils-0.10.0-i686-pc-windows-msvc.zip",
+            ..Installer::new(
+                Architecture::X86,
+                HttpUrl::from_str("https://example.com/coreutils-0.10.0-i686-pc-windows-msvc.zip")
+                    .unwrap(),
+                [0xAB; 32].into(),
             )
-            .unwrap(),
-            ..Installer::default()
         };
         let new_x64 = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Zip),
-            url: DecodedUrl::from_str(
-                "https://example.com/coreutils-0.10.0-x86_64-pc-windows-msvc.zip",
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str(
+                    "https://example.com/coreutils-0.10.0-x86_64-pc-windows-msvc.zip",
+                )
+                .unwrap(),
+                [0xAB; 32].into(),
             )
-            .unwrap(),
-            ..Installer::default()
         };
 
         assert_eq!(
@@ -558,30 +582,38 @@ mod tests {
     #[test]
     fn matches_non_nested_installers_by_type_before_detected_architecture() {
         let previous_portable_x86 = Installer {
-            architecture: Architecture::X86,
             r#type: Some(InstallerType::Portable),
-            url: DecodedUrl::from_str("https://example.com/App-Portable-1.0.exe").unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X86,
+                HttpUrl::from_str("https://example.com/App-Portable-1.0.exe").unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let previous_nsis_x64 = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Nullsoft),
             scope: Some(Scope::User),
-            url: DecodedUrl::from_str("https://example.com/App-Installer-1.0.exe").unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str("https://example.com/App-Installer-1.0.exe").unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let new_nsis_x86 = Installer {
-            architecture: Architecture::X86,
             r#type: Some(InstallerType::Nullsoft),
             scope: Some(Scope::User),
-            url: DecodedUrl::from_str("https://example.com/App-Installer-2.0.exe").unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X86,
+                HttpUrl::from_str("https://example.com/App-Installer-2.0.exe").unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let new_portable_x64 = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Portable),
-            url: DecodedUrl::from_str("https://example.com/App-Portable-2.0.exe").unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str("https://example.com/App-Portable-2.0.exe").unwrap(),
+                [0xAB; 32].into(),
+            )
         };
 
         assert_eq!(
@@ -612,25 +644,19 @@ mod tests {
         #[case] previous_url: &str,
         #[case] new_url: &str,
     ) {
-        let previous_url = DecodedUrl::from_str(previous_url).unwrap();
+        let previous_url = HttpUrl::from_str(previous_url).unwrap();
         let previous_installers = vec![
+            Installer::new(architecture, previous_url.clone(), [0xAB; 32].into()),
             Installer {
-                architecture,
-                url: previous_url.clone(),
-                ..Installer::default()
-            },
-            Installer {
-                architecture,
-                url: previous_url,
                 elevation_requirement: Some(ElevationRequirement::ElevationRequired),
-                ..Installer::default()
+                ..Installer::new(architecture, previous_url, [0xAB; 32].into())
             },
         ];
-        let new_installers = vec![InstallerUpdate::from(Installer {
+        let new_installers = vec![InstallerUpdate::from(Installer::new(
             architecture,
-            url: DecodedUrl::from_str(new_url).unwrap(),
-            ..Installer::default()
-        })];
+            HttpUrl::from_str(new_url).unwrap(),
+            [0xAB; 32].into(),
+        ))];
 
         let mut installers = match_installers(&previous_installers, &new_installers)
             .into_iter()
@@ -694,18 +720,27 @@ mod tests {
     ) {
         let previous_installer = Installer {
             locale: Some(previous_locale.parse().unwrap()),
-            url: DecodedUrl::from_str(previous_url).unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str(previous_url).unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let expected_installer = Installer {
             locale: Some(expected_locale.parse().unwrap()),
-            url: DecodedUrl::from_str(expected_url).unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str(expected_url).unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let competing_installer = Installer {
             locale: Some(competing_locale.parse().unwrap()),
-            url: DecodedUrl::from_str(competing_url).unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str(competing_url).unwrap(),
+                [0xAB; 32].into(),
+            )
         };
 
         assert_eq!(
@@ -803,18 +838,22 @@ mod tests {
     ) {
         let previous_installer = Installer {
             locale: Some(locale.parse().unwrap()),
-            url: DecodedUrl::from_str(previous_url).unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                HttpUrl::from_str(previous_url).unwrap(),
+                [0xAB; 32].into(),
+            )
         };
-        let expected_installer = Installer {
-            url: DecodedUrl::from_str(expected_url).unwrap(),
-            ..Installer::default()
-        };
-        let competing_installer = Installer {
-            url: DecodedUrl::from_str("https://www.example.com/downloads/installer_419b1e8.exe")
-                .unwrap(),
-            ..Installer::default()
-        };
+        let expected_installer = Installer::new(
+            Architecture::X64,
+            HttpUrl::from_str(expected_url).unwrap(),
+            [0xAB; 32].into(),
+        );
+        let competing_installer = Installer::new(
+            Architecture::X64,
+            HttpUrl::from_str("https://www.example.com/downloads/installer_419b1e8.exe").unwrap(),
+            [0xAB; 32].into(),
+        );
         assert_eq!(
             match_installers(
                 from_ref(&previous_installer),

@@ -123,7 +123,9 @@ impl RemoveVersion {
                 versions_to_remove.push(version);
                 continue;
             };
-            let created_at = pull_request.created_at.to_zoned(TimeZone::system());
+            let created_at = pull_request
+                .created_at
+                .to_zoned_datetime(TimeZone::system());
             println!(
                 "{}",
                 fl!(

@@ -1,8 +1,10 @@
-use std::{fmt::Display, ops::BitOr, process};
+use std::{fmt::Display, process};
 
-use bitflags::Flags;
 use inquire::{InquireError, MultiSelect, Select, error::InquireResult};
-use winget_types::installer::UpgradeBehavior;
+use winget_types::{
+    enumset::{EnumSet, EnumSetType},
+    installer::UpgradeBehavior,
+};
 
 use crate::field_name::Name;
 
@@ -39,14 +41,17 @@ where
     .map_err(handle_inquire_error)
 }
 
-pub fn check_prompt<T>() -> InquireResult<T>
+pub fn check_prompt<T>() -> InquireResult<EnumSet<T>>
 where
-    T: Name + Flags + Display + BitOr<Output = T> + Copy,
+    T: Name + EnumSetType + Display,
 {
-    MultiSelect::new(&format!("{}:", T::name()), T::all().iter().collect())
-        .prompt()
-        .map(|items| items.iter().fold(T::empty(), |flags, flag| flags | *flag))
-        .map_err(handle_inquire_error)
+    MultiSelect::new(
+        &format!("{}:", T::name()),
+        EnumSet::<T>::all().iter().collect(),
+    )
+    .prompt()
+    .map(|items| items.into_iter().collect())
+    .map_err(handle_inquire_error)
 }
 
 /// Inquire captures Ctrl+C and returns an error. This will instead exit normally if the prompt is

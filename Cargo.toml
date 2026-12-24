@@ -31,7 +31,7 @@ core = { path = "crates/core" }
 futures-util = "0.3.34"
 indexmap = "2.14.2"
 itertools = "0.15.0"
-jiff = { version = "0.2.46", features = ["serde"] }
+jiff = { version = "1.1.1", features = ["serde"] }
 rand = "0.10.4"
 reqwest-middleware = { version = "0.5.2", default-features = false, features = ["json"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["charset", "http2", "stream", "system-proxy"] }
@@ -73,5 +73,8 @@ rustflags = ["-C", "llvm-args=--addrsig"]
 
 [patch.crates-io]
 flate2 = { path = "crates/flate2" }
+# Both published versions still target Jiff 0.2.
+dos-date-time = { git = "https://github.com/sorairolake/dos-date-time.git", rev = "5eb613b11b1f681a4c23e992969cd446d415c5ff" }
+nt-time = { git = "https://github.com/sorairolake/nt-time.git", rev = "6a4025ccfdb163d8e9076727b2035b93f5795f65" }
 winget-types = { git = "https://github.com/UnownPlain/winget-types.git", branch = "anthelion" }
 serde-saphyr = { git = "https://github.com/UnownPlain/serde-saphyr.git", branch = "anthelion" }

@@ -13,15 +13,15 @@ use quick_xml::de::from_str;
 use thiserror::Error;
 use tracing::debug;
 use winget_types::installer::{
-    AppsAndFeaturesEntry, Architecture, InstallationMetadata, Installer, InstallerType, Scope,
-    Switches,
+    AppsAndFeaturesEntry, Architecture, InstallationMetadata, InstallerType, PartialInstaller,
+    Scope, Switches,
 };
 use zip::ZipArchive;
 
 use super::pe::utils::machine_from_exe_reader;
 use crate::{
     analysis::{
-        InstallerUpdate, Installers,
+        InstallerAnalysis, Installers,
         installers::pe::{PE, resource::SectionReader},
     },
     traits::FromMachine,
@@ -138,45 +138,43 @@ impl Squirrel {
 }
 
 impl Installers for Squirrel {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         let nuspec = &self.nuspec;
 
-        let switches = {
-            let builder = Switches::builder()
-                .silent("--silent".parse().unwrap())
-                .silent_with_progress("--silent".parse().unwrap());
-
-            if self.is_velopack {
-                builder
-                    .install_location(r#"--installto "<INSTALLPATH>""#.parse().unwrap())
-                    .log(r#"--log "<LOGPATH>""#.parse().unwrap())
-                    .build()
-            } else {
-                builder.build()
-            }
+        let switches = Switches {
+            silent: Some("--silent".parse().unwrap()),
+            silent_with_progress: Some("--silent".parse().unwrap()),
+            install_location: self
+                .is_velopack
+                .then(|| r#"--installto "<INSTALLPATH>""#.parse().unwrap()),
+            log: self
+                .is_velopack
+                .then(|| r#"--log "<LOGPATH>""#.parse().unwrap()),
+            ..Default::default()
         };
 
-        let installer = Installer {
-            architecture: self.architecture,
+        let installer = PartialInstaller {
+            architecture: Some(self.architecture),
             r#type: Some(if self.is_velopack {
                 InstallerType::Velopack
             } else {
                 InstallerType::Squirrel
             }),
             scope: Some(Scope::User),
-            product_code: Some(nuspec.id().to_owned()),
-            apps_and_features_entries: AppsAndFeaturesEntry::builder()
-                .display_name(nuspec.title().unwrap_or_else(|| nuspec.id()).to_owned())
-                .publisher(nuspec.authors().to_owned())
-                .display_version(nuspec.version().to_owned())
-                .product_code(nuspec.id().to_owned())
-                .build()
-                .into(),
+            product_code: nuspec.id().parse().ok(),
+            apps_and_features_entries: AppsAndFeaturesEntry {
+                display_name: nuspec.title().unwrap_or_else(|| nuspec.id()).parse().ok(),
+                publisher: nuspec.authors().parse().ok(),
+                display_version: nuspec.version().parse().ok(),
+                product_code: nuspec.id().parse().ok(),
+                ..Default::default()
+            }
+            .into(),
             switches,
             installation_metadata: InstallationMetadata::new_install_location(
-                winget_types::PathBuf::from(format!(r"%LocalAppData%\{}", nuspec.id())),
+                format!(r"%LocalAppData%\{}", nuspec.id()).parse().ok(),
             ),
-            ..Installer::default()
+            ..Default::default()
         };
         vec![installer.into()]
     }

@@ -11,7 +11,7 @@ use owo_colors::OwoColorize;
 use reqwest::{Client, StatusCode};
 use secrecy::SecretString;
 use tokio::{sync::mpsc, try_join};
-use winget_types::{PackageIdentifier, PackageVersion, url::DecodedUrl};
+use winget_types::{PackageIdentifier, PackageVersion, url::HttpUrl};
 
 use crate::{
     commands::utils::{RateLimit, SPINNER_SLOW_TICK_RATE},
@@ -229,7 +229,7 @@ impl RemoveDeadVersions {
         Ok(())
     }
 
-    fn get_deletion_reason(url_statuses: &[(DecodedUrl, StatusCode)]) -> Result<String> {
+    fn get_deletion_reason(url_statuses: &[(HttpUrl, StatusCode)]) -> Result<String> {
         let mut deletion_reason = String::from("All InstallerUrls returned ");
         if let Ok(status) = url_statuses
             .iter()
@@ -262,7 +262,9 @@ async fn confirm_removal(
         .await?
         && pull_request.is_open()
     {
-        let created_at = pull_request.created_at.to_zoned(jiff::tz::TimeZone::UTC);
+        let created_at = pull_request
+            .created_at
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
         println!(
             "{}",
             fl!(

@@ -184,8 +184,7 @@ impl Downloader {
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("appinstaller"))
             {
                 let url = AppInstaller::fetch_main_url(res).await?;
-                *pre_download.url_mut().inner_mut() = url.as_str().parse()?;
-                *pre_download.url_mut().original_url_mut() = url;
+                pre_download.url_mut().replace_url(url.try_into()?);
                 continue;
             }
 
@@ -217,13 +216,13 @@ impl Downloader {
 
         buf_writer.shutdown().await?;
 
-        let sha_256 = hasher.finalize();
+        let sha256 = hasher.finalize();
         progress(DownloadProgress::Finished);
 
         Ok(DownloadedFile {
             download,
             file: temp_file,
-            sha_256: Sha256String::from_digest(&sha_256),
+            sha256: Sha256String::from_digest(&sha256),
             last_modified,
         })
     }

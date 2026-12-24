@@ -8,9 +8,8 @@ use camino::Utf8PathBuf;
 use color_eyre::eyre::{Report, Result, WrapErr, eyre};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use indexmap::IndexMap;
-use jiff::civil::Date;
 use komac_core::{
-    analysis::{Analyzer, FontAnalysis, MatchedInstaller},
+    analysis::{Analyzer, FontAnalysis, InstallerUpdate, MatchedInstaller},
     download::{DownloadedFile, Downloader},
     manifests::Url,
     traits::InstallerManifestExt,
@@ -19,8 +18,8 @@ use napi::Either;
 use tokio::task::spawn_blocking;
 use winget_types::{
     Sha256String,
-    installer::{Architecture, InstallerManifest, InstallerType},
-    url::DecodedUrl,
+    installer::{Architecture, InstallerManifest, InstallerType, ReleaseDate},
+    url::HttpUrl,
 };
 
 use super::{
@@ -33,13 +32,13 @@ use super::{
 
 #[derive(Clone)]
 pub struct ArtifactAnalysis {
-    pub url: DecodedUrl,
+    pub url: HttpUrl,
     pub sha256: Sha256String,
-    pub release_date: Option<Date>,
+    pub release_date: Option<ReleaseDate>,
     pub file_version: Option<String>,
     pub product_version: Option<String>,
     pub font_version: Option<String>,
-    pub installers: Vec<MatchedInstaller>,
+    pub installers: Vec<MatchedInstaller<InstallerUpdate>>,
     pub possible_installer_files: Vec<Utf8PathBuf>,
 }
 
@@ -127,8 +126,7 @@ pub(super) async fn analyze_sources(
         })
         .collect::<Vec<_>>();
 
-    // Keep the original URL beside each future: downloads may resolve GitHub `latest` links or
-    // fall back from decoded URLs, either of which changes the URL stored in the result.
+    // Resolving a GitHub latest link can change the URL stored in the result.
     let mut analyzed_by_url = stream::iter(unique_urls)
         .map(|(source_key, (url, source_count))| {
             let downloader = Arc::clone(&downloader);
@@ -229,7 +227,7 @@ fn analyze_download(
         Vec::new()
     };
 
-    let mut installers = if !matched.is_empty()
+    let installers = if !matched.is_empty()
         || (analyzer.zip.is_some() && !nested_installer_matches.is_empty())
     {
         analyzer.file_version = first_non_empty(
@@ -267,15 +265,25 @@ fn analyze_download(
             .collect()
     };
 
-    for analysis in &mut installers {
-        let installer = &mut analysis.update.installer;
-        if let Some(architecture) = architecture {
-            installer.architecture = architecture;
-        }
-        installer.url = file.download.url().inner().clone();
-        installer.sha_256 = file.sha_256;
-        installer.release_date = file.last_modified;
-    }
+    let installers = installers
+        .into_iter()
+        .map(|analysis| {
+            let arch = architecture
+                .or(analysis.update.installer.architecture)
+                .or(target_architecture);
+            Ok(MatchedInstaller {
+                update: analysis.update.with_download(
+                    file.download.url().inner().clone(),
+                    file.sha256,
+                    file.last_modified,
+                    arch,
+                )?,
+                file_version: analysis.file_version,
+                product_version: analysis.product_version,
+                font_version: analysis.font_version,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     let possible_installer_files = analyzer
         .zip
@@ -285,7 +293,7 @@ fn analyze_download(
 
     Ok(ArtifactAnalysis {
         url: file.download.into_url().into_inner(),
-        sha256: file.sha_256,
+        sha256: file.sha256,
         release_date: file.last_modified,
         file_version: analyzer.file_version,
         product_version: analyzer.product_version,
@@ -319,8 +327,8 @@ impl From<ArtifactAnalysis> for AnalyzedArtifact {
     }
 }
 
-impl From<MatchedInstaller> for AnalyzedInstaller {
-    fn from(analysis: MatchedInstaller) -> Self {
+impl From<MatchedInstaller<InstallerUpdate>> for AnalyzedInstaller {
+    fn from(analysis: MatchedInstaller<InstallerUpdate>) -> Self {
         let installer = analysis.update.into_installer();
         Self {
             versions: DetectedVersions {
@@ -346,11 +354,11 @@ impl From<MatchedInstaller> for AnalyzedInstaller {
                 .into_iter()
                 .filter(|entry| !entry.is_empty())
                 .map(|entry| AppsAndFeaturesEntry {
-                    display_name: entry.display_name.map(Into::into),
-                    publisher: entry.publisher.map(Into::into),
+                    display_name: entry.display_name.map(|value| value.into_inner().into()),
+                    publisher: entry.publisher.map(|value| value.into_inner().into()),
                     display_version: entry.display_version.as_ref().map(ToString::to_string),
-                    product_code: entry.product_code,
-                    upgrade_code: entry.upgrade_code,
+                    product_code: entry.product_code.map(|value| value.into_inner().into()),
+                    upgrade_code: entry.upgrade_code.map(|value| value.into_inner().into()),
                     installer_type: entry
                         .installer_type
                         .map(|installer_type| installer_type.to_string()),
@@ -365,7 +373,7 @@ impl From<MatchedInstaller> for AnalyzedInstaller {
 mod tests {
     use std::collections::HashMap;
 
-    use winget_types::installer::{Installer, InstallerType};
+    use winget_types::installer::{Architecture, Installer, InstallerType};
 
     use super::{AnalysisKey, MatchedInstaller, parse_installer_url};
     use crate::types::AnalyzedInstaller;
@@ -384,7 +392,11 @@ mod tests {
             nested_installer_matches: None,
         })])
         .unwrap();
-        let mut installer = Installer::default();
+        let mut installer = Installer::new(
+            Architecture::X86,
+            inputs[0].url.inner().clone(),
+            [0xAB; 32].into(),
+        );
         inputs[0].url.overrides.apply(&mut installer);
         assert_eq!(installer.architecture.to_string(), "arm64");
         assert_eq!(installer.scope.unwrap().to_string(), "user");
@@ -456,7 +468,12 @@ mod tests {
     #[test]
     fn installer_analysis_preserves_its_detected_versions() {
         let installer = AnalyzedInstaller::from(MatchedInstaller {
-            update: Installer::default().into(),
+            update: Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
+            .into(),
             file_version: Some("1.2.3.4".to_owned()),
             product_version: Some("1.2.3".to_owned()),
             font_version: Some("Version 1.234".to_owned()),

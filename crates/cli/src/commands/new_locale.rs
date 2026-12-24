@@ -8,13 +8,13 @@ use indicatif::ProgressBar;
 use owo_colors::OwoColorize;
 use secrecy::SecretString;
 use winget_types::{
-    LanguageTag, ManifestType, ManifestVersion, PackageIdentifier, PackageVersion,
+    BoundedSet, LanguageTag, ManifestType, ManifestVersion, PackageIdentifier, PackageVersion,
     locale::{
         Author, Copyright, Description, License, LocaleManifest, PackageName, Publisher,
         ShortDescription, Tag,
     },
     url::{
-        CopyrightUrl, DecodedUrl, LicenseUrl, PackageUrl, PublisherSupportUrl, PublisherUrl,
+        CopyrightUrl, HttpUrl, LicenseUrl, PackageUrl, PublisherSupportUrl, PublisherUrl,
         ReleaseNotesUrl,
     },
 };
@@ -109,7 +109,7 @@ pub struct NewLocale {
 
     /// URL to external tool that invoked Komac
     #[arg(long, env = "KOMAC_CREATED_WITH_URL", value_hint = clap::ValueHint::Url)]
-    created_with_url: Option<DecodedUrl>,
+    created_with_url: Option<HttpUrl>,
 
     /// Directory to output the manifest to
     #[arg(short, long, env = "OUTPUT_DIRECTORY", value_hint = clap::ValueHint::DirPath)]
@@ -305,12 +305,14 @@ impl NewLocale {
             )?,
             tags: if self.tags.is_empty() {
                 list_prompt_with_help::<Tag, _>(default_locale_tags_help(&default_locale.tags))?
+                    .try_into()?
             } else {
                 mem::take(&mut self.tags)
                     .into_iter()
                     .collect::<BTreeSet<_>>()
+                    .try_into()?
             },
-            agreements: BTreeSet::new(),
+            agreements: BoundedSet::new(),
             release_notes: None,
             release_notes_url: optional_prompt_with_help(
                 self.release_notes_url.take(),
@@ -318,8 +320,8 @@ impl NewLocale {
             )?,
             purchase_url: None,
             installation_notes: None,
-            documentations: BTreeSet::new(),
-            icons: BTreeSet::new(),
+            documentations: BoundedSet::new(),
+            icons: BoundedSet::new(),
             manifest_type: ManifestType::Locale,
             manifest_version: ManifestVersion::default(),
         })
@@ -348,7 +350,7 @@ fn default_locale_tags_help(tags: &BTreeSet<Tag>) -> String {
 }
 
 fn validate_new_locale(manifests: &Manifests, package_locale: &LanguageTag) -> Result<()> {
-    if package_locale == manifests.version.default_locale() {
+    if package_locale == &manifests.version.default_locale {
         bail!("{package_locale} is already the default locale for {manifests}");
     }
 

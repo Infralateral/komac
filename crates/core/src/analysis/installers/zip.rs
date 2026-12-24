@@ -10,12 +10,12 @@ use regex::Regex;
 use thiserror::Error;
 use tracing::debug;
 use winget_types::installer::{
-    Installer, InstallerType, NestedInstallerFiles, PortableCommandAlias,
+    InstallerType, NestedInstallerFiles, PartialInstaller, PortableCommandAlias,
 };
 use zip::ZipArchive;
 
 use super::{
-    super::{Analyzer, InstallerUpdate},
+    super::{Analyzer, InstallerAnalysis},
     font::FontAnalysis,
 };
 use crate::analysis::extensions::FileExtension;
@@ -105,21 +105,21 @@ pub struct Zip<R: Read + Seek> {
     archive: ZipArchive<R>,
     font_analysis: FontAnalysis,
     pub possible_installer_files: Vec<Utf8PathBuf>,
-    pub installers: Vec<InstallerUpdate>,
+    pub installers: Vec<InstallerAnalysis>,
 }
 
 #[derive(Clone)]
-pub struct MatchedInstaller {
-    pub update: InstallerUpdate,
+pub struct MatchedInstaller<T = InstallerAnalysis> {
+    pub update: T,
     pub file_version: Option<String>,
     pub product_version: Option<String>,
     pub font_version: Option<String>,
 }
 
 fn nested_update(
-    mut update: InstallerUpdate,
-    files: &BTreeSet<NestedInstallerFiles>,
-) -> InstallerUpdate {
+    mut update: InstallerAnalysis,
+    files: &winget_types::BoundedSet<NestedInstallerFiles, 1024>,
+) -> InstallerAnalysis {
     let installer = &mut update.installer;
     installer.nested_installer_type = installer.r#type.and_then(|kind| kind.try_into().ok());
     installer.r#type = Some(InstallerType::Zip);
@@ -153,8 +153,8 @@ impl<R: Read + Seek> Zip<R> {
 
         // If there's only one valid file in the zip, extract and analyze it
         let installers = if let [chosen_file_name] = possible_installer_files.as_slice() {
-            let nested_installer_files = BTreeSet::from([NestedInstallerFiles {
-                relative_file_path: chosen_file_name.as_str().into(),
+            let nested_installer_files = winget_types::BoundedSet::from([NestedInstallerFiles {
+                relative_file_path: chosen_file_name.as_str().parse()?,
                 portable_command_alias: None,
             }]);
             let file_installers =
@@ -166,9 +166,9 @@ impl<R: Read + Seek> Zip<R> {
                 .collect()
         } else {
             vec![
-                Installer {
+                PartialInstaller {
                     r#type: Some(InstallerType::Zip),
-                    ..Installer::default()
+                    ..Default::default()
                 }
                 .into(),
             ]
@@ -213,7 +213,7 @@ impl<R: Read + Seek> Zip<R> {
             .iter()
             .map(|path| {
                 Ok(NestedInstallerFiles {
-                    relative_file_path: path.as_str().into(),
+                    relative_file_path: path.as_str().parse()?,
                     portable_command_alias: if first_file_is_portable {
                         portable_alias(path)?
                     } else {
@@ -221,7 +221,8 @@ impl<R: Read + Seek> Zip<R> {
                     },
                 })
             })
-            .collect::<Result<BTreeSet<_>>>()?;
+            .collect::<Result<BTreeSet<_>>>()?
+            .try_into()?;
         self.installers = first_file_installers
             .into_iter()
             .map(|update| nested_update(update, &nested_installer_files))
@@ -229,7 +230,7 @@ impl<R: Read + Seek> Zip<R> {
         Ok(())
     }
 
-    pub fn analyze_matches(&mut self, matches: &[String]) -> Result<Vec<Installer>> {
+    pub fn analyze_matches(&mut self, matches: &[String]) -> Result<Vec<PartialInstaller>> {
         Ok(self
             .analyze_matches_with_metadata(matches)?
             .into_iter()
@@ -293,10 +294,11 @@ impl<R: Read + Seek> Zip<R> {
                             source: source.into(),
                         },
                     )?;
-                let nested_installer_files = BTreeSet::from([NestedInstallerFiles {
-                    relative_file_path: path.as_str().into(),
-                    portable_command_alias: None,
-                }]);
+                let nested_installer_files =
+                    winget_types::BoundedSet::from([NestedInstallerFiles {
+                        relative_file_path: path.as_str().parse()?,
+                        portable_command_alias: None,
+                    }]);
                 let file_version = nested_analyzer.file_version;
                 let product_version = nested_analyzer.product_version;
                 let font_version = nested_analyzer.font_version;
@@ -324,7 +326,7 @@ impl<R: Read + Seek> Zip<R> {
         archive: &mut ZipArchive<R>,
         path: &Utf8Path,
         font_analysis: FontAnalysis,
-    ) -> Result<Vec<InstallerUpdate>> {
+    ) -> Result<Vec<InstallerAnalysis>> {
         let mut chosen_file = archive.by_name(path.as_str())?;
         let mut temp_file = tempfile::tempfile()?;
         io::copy(&mut chosen_file, &mut temp_file)?;
@@ -395,7 +397,8 @@ mod tests {
                 .nested_installer_files
                 .first()
                 .unwrap()
-                .relative_file_path,
+                .relative_file_path
+                .as_str(),
             "nested/font.ttf"
         );
         Ok(())
@@ -453,14 +456,15 @@ mod tests {
             installer.nested_installer_type,
             Some(NestedInstallerType::Msi)
         );
-        assert_eq!(installer.architecture, Architecture::X64);
+        assert_eq!(installer.architecture, Some(Architecture::X64));
         assert_eq!(installer.product_code.as_deref(), Some(product_code));
         assert_eq!(
             installer
                 .nested_installer_files
                 .first()
                 .unwrap()
-                .relative_file_path,
+                .relative_file_path
+                .as_str(),
             "redist/GameInputRedist.msi"
         );
         Ok(())
@@ -503,23 +507,25 @@ mod tests {
             assert!(analyzer.zip.is_none());
             assert_eq!(installer.r#type, Some(InstallerType::Appx));
             assert_eq!(
-                installer.capabilities,
+                installer.capabilities.unrestricted(),
                 [
                     Capability::BluetoothRfcomm,
                     Capability::InternetClient,
                     Capability::Microphone,
                     Capability::OfflineMapsManagement,
                 ]
-                .into(),
+                .into_iter()
+                .collect::<winget_types::enumset::EnumSet<_>>(),
             );
             assert_eq!(
-                installer.restricted_capabilities,
+                installer.capabilities.restricted(),
                 [
                     RestrictedCapability::IsolatedWin32PromptForAccess,
                     RestrictedCapability::RunFullTrust,
                     RestrictedCapability::SharedUserCertificates,
                 ]
-                .into(),
+                .into_iter()
+                .collect::<winget_types::enumset::EnumSet<_>>(),
             );
         }
 
@@ -537,7 +543,7 @@ mod tests {
             "Microsoft.NET.Native.Framework.2.2_8wekyb3d8bbwe"
         );
         assert_eq!(
-            installer.signature_sha_256,
+            installer.signature_sha256,
             Some(Sha256String::hash_from_reader(
                 b"test signature".as_slice()
             )?)
@@ -547,7 +553,8 @@ mod tests {
                 .nested_installer_files
                 .first()
                 .unwrap()
-                .relative_file_path,
+                .relative_file_path
+                .as_str(),
             nested_path
         );
         let matched = analyzer
@@ -582,7 +589,8 @@ mod tests {
                 .nested_installer_files
                 .first()
                 .unwrap()
-                .relative_file_path,
+                .relative_file_path
+                .as_str(),
             "nested/font[1].ttf"
         );
         assert!(
@@ -686,6 +694,11 @@ mod tests {
 
         assert_eq!(zip.installers[0].installer.r#type, Some(InstallerType::Zip));
         assert_eq!(zip.installers[0].installer.nested_installer_type, None);
+        let metadata = &zip.installers[0].installer;
+        assert_eq!(
+            serde_json::to_value(metadata)?,
+            serde_json::json!({"InstallerType": "zip"})
+        );
         assert!(
             zip.installers[0]
                 .installer

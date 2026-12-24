@@ -323,6 +323,7 @@ fn rewrite_manifest(
         ManifestType::Locale => reemit_manifest::<LocaleManifest>(text, old, |manifest| {
             manifest.package_identifier = new.clone();
         }),
+        _ => color_eyre::eyre::bail!("Unsupported manifest type {manifest_type}"),
     }
 }
 

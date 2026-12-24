@@ -37,6 +37,7 @@ impl Manifest {
             ManifestType::DefaultLocale => serde_saphyr::from_str(input).map(Self::DefaultLocale),
             ManifestType::Locale => serde_saphyr::from_str(input).map(Self::Locale),
             ManifestType::Version => serde_saphyr::from_str(input).map(Self::Version),
+            _ => Err(serde::de::Error::custom("unsupported manifest type")),
         }
     }
 

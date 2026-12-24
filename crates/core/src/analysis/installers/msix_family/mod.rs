@@ -10,30 +10,33 @@ use std::{
 use color_eyre::eyre::Result;
 use quick_xml::{Reader, XmlVersion, events::Event};
 use winget_types::{
-    Sha256String,
+    BoundedPath, BoundedSet, Sha256String,
     installer::{
-        Architecture, Capability, FileExtension, InstallationMetadata, Installer, InstallerType,
-        MinimumOSVersion, PackageFamilyName, Platform, RestrictedCapability, UpgradeBehavior,
+        Capabilities, Capability, FileExtension, InstallationMetadata, InstallerType,
+        MinimumOsVersion, PackageFamilyName, PartialInstaller, Platform, RestrictedCapability,
+        UpgradeBehavior,
     },
 };
 use zip::ZipArchive;
 
 use super::msix_family::utils::{get_install_location, hash_signature, read_manifest};
 use crate::{
-    analysis::{InstallerUpdate, Installers, extensions::FileExtension as InstallerFileExtension},
+    analysis::{
+        InstallerAnalysis, Installers, extensions::FileExtension as InstallerFileExtension,
+    },
     traits::AsciiExt,
 };
 
 pub struct Msix {
     appx_manifest: String,
-    pub signature_sha_256: Sha256String,
+    pub signature_sha256: Sha256String,
     pub manifest: Package,
     package_family_name: PackageFamilyName,
 }
 
 const APPX_MANIFEST_XML: &str = "AppxManifest.xml";
 
-const MSIX_MIN_VERSION: MinimumOSVersion = MinimumOSVersion::new(10, 0, 17763, 0);
+const MSIX_MIN_VERSION: MinimumOsVersion = MinimumOsVersion::new(10, 0, 17763, 0);
 
 impl Msix {
     pub fn new<R: Read + Seek>(reader: R) -> Result<Self> {
@@ -41,7 +44,7 @@ impl Msix {
 
         let appx_manifest = read_manifest(&mut zip, APPX_MANIFEST_XML)?;
 
-        let signature_sha_256 = hash_signature(&mut zip)?;
+        let signature_sha256 = hash_signature(&mut zip)?;
 
         let mut manifest = Package::default();
 
@@ -132,7 +135,7 @@ impl Msix {
                             manifest
                                 .file_type_association
                                 .supported_file_types
-                                .insert(extension);
+                                .insert(extension)?;
                         }
                     }
                     element @ ("Capability" | "DeviceCapability") => {
@@ -144,11 +147,11 @@ impl Msix {
                         {
                             // Some restricted names use uap:Capability in AppxManifest.xml.
                             if let Ok(capability) = name.parse::<Capability>() {
-                                manifest.capabilities.unrestricted.insert(capability);
+                                manifest.capabilities.insert(capability);
                             } else if element == "Capability"
                                 && let Ok(capability) = name.parse::<RestrictedCapability>()
                             {
-                                manifest.capabilities.restricted.insert(capability);
+                                manifest.capabilities.insert_restricted(capability);
                             }
                         }
                     }
@@ -165,14 +168,14 @@ impl Msix {
                 &manifest.identity.name,
                 &manifest.identity.publisher,
             )?,
-            signature_sha_256,
+            signature_sha256,
             manifest,
         })
     }
 }
 
 impl Installers for Msix {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         let is_appx = self
             .manifest
             .target_device_families()
@@ -181,7 +184,7 @@ impl Installers for Msix {
                 .appx_manifest
                 .contains_ignore_ascii_case(InstallerFileExtension::Msix.as_str());
 
-        let installer = Installer {
+        let installer = PartialInstaller {
             platform: self
                 .manifest
                 .target_device_families()
@@ -198,18 +201,13 @@ impl Installers for Msix {
                         .map(|target_device_family| target_device_family.min_version)
                         .min()
                 }),
-            architecture: self
-                .manifest
-                .identity
-                .processor_architecture
-                .parse()
-                .unwrap_or(Architecture::X86),
+            architecture: self.manifest.identity.processor_architecture.parse().ok(),
             r#type: if is_appx {
                 Some(InstallerType::Appx)
             } else {
                 Some(InstallerType::Msix)
             },
-            signature_sha_256: Some(self.signature_sha_256),
+            signature_sha256: Some(self.signature_sha256),
             upgrade_behavior: Some(UpgradeBehavior::Install),
             file_extensions: self
                 .manifest
@@ -217,10 +215,9 @@ impl Installers for Msix {
                 .supported_file_types
                 .clone(),
             package_family_name: Some(self.package_family_name),
-            capabilities: self.manifest.capabilities.unrestricted.clone(),
-            restricted_capabilities: self.manifest.capabilities.restricted.clone(),
+            capabilities: self.manifest.capabilities,
             installation_metadata: InstallationMetadata::new_install_location(
-                winget_types::PathBuf::from(
+                BoundedPath::new(
                     get_install_location(
                         &self.manifest.identity.name,
                         self.package_family_name.publisher_id(),
@@ -229,9 +226,10 @@ impl Installers for Msix {
                         &self.manifest.identity.resource_id,
                     )
                     .as_str(),
-                ),
+                )
+                .ok(),
             ),
-            ..Installer::default()
+            ..Default::default()
         };
         vec![installer.into()]
     }
@@ -282,7 +280,7 @@ pub struct Dependencies {
 #[derive(Clone, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TargetDeviceFamily {
     name: Platform,
-    min_version: MinimumOSVersion,
+    min_version: MinimumOsVersion,
 }
 
 impl TargetDeviceFamily {
@@ -290,19 +288,12 @@ impl TargetDeviceFamily {
     #[must_use]
     #[inline]
     pub const fn is_windows_desktop(&self) -> bool {
-        self.name.contains(Platform::WINDOWS_DESKTOP)
+        matches!(self.name, Platform::WindowsDesktop)
     }
-}
-
-/// <https://learn.microsoft.com/uwp/schemas/appxpackage/uapmanifestschema/element-capabilities>
-#[derive(Clone, Default)]
-pub struct Capabilities {
-    restricted: BTreeSet<RestrictedCapability>,
-    unrestricted: BTreeSet<Capability>,
 }
 
 /// <https://learn.microsoft.com/uwp/schemas/appxpackage/uapmanifestschema/element-uap-filetypeassociation>
 #[derive(Clone, Default)]
 pub struct FileTypeAssociation {
-    supported_file_types: BTreeSet<FileExtension>,
+    supported_file_types: BoundedSet<FileExtension, 512>,
 }

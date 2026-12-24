@@ -7,7 +7,7 @@ use winget_types::installer::InstallerManifest;
 
 use super::DownloadedFile;
 use crate::{
-    analysis::{Analyzer, FontAnalysis, Zip},
+    analysis::{Analyzer, FontAnalysis, InstallerUpdate, Zip},
     manifests::Url,
     traits::{InstallerManifestExt, fix_relative_paths},
 };
@@ -32,7 +32,7 @@ impl Downloads {
     pub async fn analyze(
         &mut self,
         manifest: Option<&InstallerManifest>,
-    ) -> Result<HashMap<Url, Analyzer<'_, File>>> {
+    ) -> Result<HashMap<Url, Analyzer<'_, File, InstallerUpdate>>> {
         self.analyze_with_zip_selection(manifest, |_| Ok(())).await
     }
 
@@ -40,12 +40,12 @@ impl Downloads {
         &mut self,
         manifest: Option<&InstallerManifest>,
         select: impl Fn(&mut Zip<&mut File>) -> Result<()> + Copy,
-    ) -> Result<HashMap<Url, Analyzer<'_, File>>> {
+    ) -> Result<HashMap<Url, Analyzer<'_, File, InstallerUpdate>>> {
         stream::iter(self.0.iter_mut().map(
             |DownloadedFile {
                  file,
                  download,
-                 sha_256,
+                 sha256,
                  last_modified,
                  ..
              }| async move {
@@ -100,17 +100,20 @@ impl Downloads {
                         file_analyzer.installers = mem::take(&mut zip.installers);
                     }
                 }
-                for update in &mut file_analyzer.installers {
-                    let installer = &mut update.installer;
-                    if let Some(architecture) = architecture {
-                        installer.architecture = architecture;
-                    }
-                    debug!("{download}: {architecture:?}");
-                    installer.url = download.url().inner().clone();
-                    installer.sha_256 = *sha_256;
-                    installer.release_date = *last_modified;
+                debug!("{download}: {architecture:?}");
+                let mut file_analyzer = file_analyzer.map_installers(|analysis| {
+                    let arch = architecture
+                        .or(analysis.installer.architecture)
+                        .or(target_architecture);
+                    let mut update = analysis.with_download(
+                        download.url().inner().clone(),
+                        *sha256,
+                        *last_modified,
+                        arch,
+                    )?;
                     update.apply_overrides(overrides);
-                }
+                    Ok(update)
+                })?;
                 file_analyzer.file_name = mem::take(&mut download.file_name);
                 Ok((download.url().clone(), file_analyzer))
             },
@@ -141,7 +144,7 @@ mod tests {
             Architecture, Installer, InstallerType, NestedInstallerFiles, NestedInstallerType,
             Scope,
         },
-        url::DecodedUrl,
+        url::HttpUrl,
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
 
@@ -187,6 +190,8 @@ mod tests {
                     .into_inner(),
             )?;
             file.rewind()?;
+            let sha256 = Sha256String::hash_from_reader(&mut file)?;
+            file.rewind()?;
             files.extend([DownloadedFile {
                 file,
                 download: Download {
@@ -194,7 +199,7 @@ mod tests {
                     file_name: "app.msi".into(),
                     response: None,
                 },
-                sha_256: Sha256String::default(),
+                sha256,
                 last_modified: None,
             }]);
         }
@@ -229,20 +234,29 @@ mod tests {
         }
         let mut file = msi_with_properties(&properties)?.into_inner()?;
         file.rewind()?;
-        let mut analysis = Analyzer::new(&mut file, "app.msi", FontAnalysis::None)?;
+        let analysis = Analyzer::new(&mut file, "app.msi", FontAnalysis::None)?;
         assert_eq!(analysis.installers[0].scope, detected_scope);
         let url = "https://example.com/app.msi".parse()?;
         let mut manifest = InstallerManifest {
-            installers: vec![Installer {
+            installers: [Installer {
                 r#type: Some(InstallerType::Wix),
                 scope: Some(Scope::User),
-                url,
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+                ..Installer::new(Architecture::X64, url, [0xAB; 32].into())
+            }]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        analysis.installers[0].installer.url = manifest.installers[0].url.clone();
-        manifest.update_installers(&analysis.installers, &HashMap::new());
+        let analysis = analysis.map_installers(|analysis| {
+            analysis.with_download(
+                manifest.installers[0].url.clone(),
+                manifest.installers[0].sha256,
+                None,
+                None,
+            )
+        })?;
+        manifest
+            .update_installers(&analysis.installers, &HashMap::new())
+            .unwrap();
         assert_eq!(manifest.installers[0].r#type, Some(InstallerType::Wix));
         assert_eq!(manifest.installers[0].scope, expected);
         Ok(())
@@ -275,6 +289,8 @@ mod tests {
         )?;
         let mut file = msi.into_inner()?;
         file.rewind()?;
+        let sha256 = Sha256String::hash_from_reader(&mut file)?;
+        file.rewind()?;
         let mut files = Downloads::new([DownloadedFile {
             file,
             download: Download {
@@ -282,22 +298,23 @@ mod tests {
                 file_name: format!("app-{architecture}.msi"),
                 response: None,
             },
-            sha_256: Sha256String::default(),
+            sha256,
             last_modified: None,
         }]);
         let manifest = InstallerManifest {
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Portable),
-            nested_installer_files: BTreeSet::from([NestedInstallerFiles {
-                relative_file_path: "app.exe".into(),
+            nested_installer_files: winget_types::BoundedSet::from([NestedInstallerFiles {
+                relative_file_path: "app.exe".parse().unwrap(),
                 portable_command_alias: None,
             }]),
-            installers: vec![Installer {
+            installers: [Installer::new(
                 architecture,
-                url: format!("https://example.com/v1/app-{architecture}.zip").parse()?,
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+                format!("https://example.com/v1/app-{architecture}.zip").parse()?,
+                [0xAB; 32].into(),
+            )]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
 
         let results = files.analyze(Some(&manifest)).await?;
@@ -351,6 +368,8 @@ mod tests {
             writer.finish()?;
         }
         file.rewind()?;
+        let sha256 = Sha256String::hash_from_reader(&mut file)?;
+        file.rewind()?;
         let url = "https://globalcdn.nuget.org/packages/microsoft.gameinput.4.0.300.nupkg";
         let mut files = Downloads::new([DownloadedFile {
             file,
@@ -364,30 +383,35 @@ mod tests {
                 file_name: "microsoft.gameinput.4.0.300.nupkg".to_owned(),
                 response: None,
             },
-            sha_256: Sha256String::default(),
+            sha256,
             last_modified: None,
         }]);
         let mut manifest = InstallerManifest {
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Wix),
-            nested_installer_files: BTreeSet::from([NestedInstallerFiles {
-                relative_file_path: previous_path.into(),
+            nested_installer_files: winget_types::BoundedSet::from([NestedInstallerFiles {
+                relative_file_path: previous_path.parse().unwrap(),
                 portable_command_alias: None,
             }]),
-            installers: vec![Installer {
-                architecture: Architecture::X64,
-                product_code: Some("{DE514461-35F8-4F95-AAE9-630369B9E844}".to_owned()),
-                url: "https://globalcdn.nuget.org/packages/microsoft.gameinput.3.3.214.nupkg"
-                    .parse()?,
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+            installers: [Installer {
+                product_code: Some("{DE514461-35F8-4F95-AAE9-630369B9E844}".parse().unwrap()),
+                ..Installer::new(
+                    Architecture::X64,
+                    "https://globalcdn.nuget.org/packages/microsoft.gameinput.3.3.214.nupkg"
+                        .parse()?,
+                    [0xAB; 32].into(),
+                )
+            }]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         if entry_overrides {
             manifest.installers[0].nested_installer_files = mem::replace(
                 &mut manifest.nested_installer_files,
-                BTreeSet::from([NestedInstallerFiles {
-                    relative_file_path: "native/bin/x86/GameInputRawInputProxy.exe".into(),
+                winget_types::BoundedSet::from([NestedInstallerFiles {
+                    relative_file_path: "native/bin/x86/GameInputRawInputProxy.exe"
+                        .parse()
+                        .unwrap(),
                     portable_command_alias: None,
                 }]),
             );
@@ -413,7 +437,9 @@ mod tests {
                 .clone(),
         )]);
 
-        manifest.update_installers(&analyzer.installers, &candidates);
+        manifest
+            .update_installers(&analyzer.installers, &candidates)
+            .unwrap();
         manifest.optimize();
 
         assert_eq!(manifest.installers.len(), 1);
@@ -429,7 +455,9 @@ mod tests {
                 .nested_installer_files
                 .first()
                 .unwrap()
-                .relative_file_path,
+                .relative_file_path
+                .normalize()
+                .as_str(),
             "redist\\GameInputRedist.msi"
         );
         Ok(())
@@ -446,7 +474,7 @@ mod tests {
         writer.start_file("helper.exe", SimpleFileOptions::default())?;
         writer.finish()?;
         file.rewind()?;
-        let sha_256 = Sha256String::hash_from_reader(&mut file)?;
+        let sha256 = Sha256String::hash_from_reader(&mut file)?;
         file.rewind()?;
         let mut files = Downloads::new([DownloadedFile {
             file,
@@ -455,7 +483,7 @@ mod tests {
                 file_name: "setup.zip".into(),
                 response: None,
             },
-            sha_256,
+            sha256,
             last_modified: None,
         }]);
         let results = files
@@ -469,7 +497,7 @@ mod tests {
             installer.nested_installer_type,
             Some(NestedInstallerType::Msi)
         );
-        assert_eq!(installer.sha_256, sha_256);
+        assert_eq!(installer.sha256, sha256);
         Ok(())
     }
 
@@ -489,6 +517,8 @@ mod tests {
             writer.finish()?;
         }
         file.rewind()?;
+        let sha256 = Sha256String::hash_from_reader(&mut file)?;
+        file.rewind()?;
         let mut files = Downloads::new([DownloadedFile {
             file,
             download: Download {
@@ -496,33 +526,37 @@ mod tests {
                 file_name: "app-x86.zip".to_owned(),
                 response: None,
             },
-            sha_256: Sha256String::default(),
+            sha256,
             last_modified: None,
         }]);
-        let old_url: DecodedUrl = "https://example.com/v1/app-x86.zip".parse()?;
+        let old_url: HttpUrl = "https://example.com/v1/app-x86.zip".parse()?;
         let mut manifest = InstallerManifest {
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Msi),
             installers: payloads
                 .iter()
                 .map(|&(path, _)| Installer {
-                    architecture: Architecture::X86,
-                    url: old_url.clone(),
-                    nested_installer_files: BTreeSet::from([NestedInstallerFiles {
-                        relative_file_path: path.into(),
-                        portable_command_alias: None,
-                    }]),
+                    nested_installer_files: winget_types::BoundedSet::from([
+                        NestedInstallerFiles {
+                            relative_file_path: path.parse().unwrap(),
+                            portable_command_alias: None,
+                        },
+                    ]),
                     apps_and_features_entries: serde_saphyr::from_str("- DisplayVersion: 1.0.0")
                         .unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(Architecture::X86, old_url.clone(), [0xAB; 32].into())
                 })
-                .collect(),
-            ..InstallerManifest::default()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
 
         let results = files.analyze(Some(&manifest)).await?;
         let analyzer = results.values().next().unwrap();
-        manifest.update_installers(&analyzer.installers, &HashMap::new());
+        manifest
+            .update_installers(&analyzer.installers, &HashMap::new())
+            .unwrap();
         assert_eq!(manifest.installers.len(), payloads.len());
         for (path, version) in payloads {
             let installer = manifest
@@ -532,7 +566,7 @@ mod tests {
                     installer
                         .nested_installer_files
                         .iter()
-                        .any(|file| file.relative_file_path == path)
+                        .any(|file| file.relative_file_path.as_str() == path)
                 })
                 .unwrap();
             assert_eq!(
@@ -579,6 +613,8 @@ mod tests {
                 writer.finish()?;
             }
             file.rewind()?;
+            let sha256 = Sha256String::hash_from_reader(&mut file)?;
+            file.rewind()?;
             let mut files = Downloads::new([DownloadedFile {
                 file,
                 download: Download {
@@ -586,17 +622,21 @@ mod tests {
                     file_name: "app-2.msix".to_owned(),
                     response: None,
                 },
-                sha_256: Sha256String::default(),
+                sha256,
                 last_modified: None,
             }]);
             let mut manifest = InstallerManifest {
                 r#type: root_type,
-                installers: vec![Installer {
+                installers: [Installer {
                     r#type: entry_type,
-                    url: "https://example.com/app-1.msix".parse()?,
-                    ..Installer::default()
-                }],
-                ..InstallerManifest::default()
+                    ..Installer::new(
+                        Architecture::X64,
+                        "https://example.com/app-1.msix".parse()?,
+                        [0xAB; 32].into(),
+                    )
+                }]
+                .into(),
+                ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
             };
             let results = files.analyze(Some(&manifest)).await?;
             let analyzer = results.values().next().unwrap();
@@ -610,7 +650,9 @@ mod tests {
                     analyzer.zip.as_ref().unwrap().possible_installer_files,
                     ["Assets/font.ttf"]
                 );
-                manifest.update_installers(&analyzer.installers, &HashMap::new());
+                manifest
+                    .update_installers(&analyzer.installers, &HashMap::new())
+                    .unwrap();
                 assert_eq!(manifest.installers[0].r#type, Some(InstallerType::Zip));
             } else {
                 assert!(analyzer.zip.is_none());

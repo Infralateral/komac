@@ -136,21 +136,18 @@ impl PreDownload {
         const HTTP: &str = "http";
         const HTTPS: &str = "https";
 
-        // Only if the URL is currently HTTP
         if self.0.scheme() == HTTP {
-            // Set the scheme to HTTPS
-            self.0.set_scheme(HTTPS).unwrap_or_else(|()| unreachable!());
-
-            // Check if the HTTPS equivalent is reachable
-            if client
-                .head((**self.0).clone())
-                .send()
-                .await
-                .and_then(Response::error_for_status)
-                .is_err()
+            let mut url = self.0.as_url().clone();
+            if url.set_scheme(HTTPS).is_ok()
+                && let Ok(https) = winget_types::url::HttpUrl::try_from(url)
+                && client
+                    .head(https.as_url().clone())
+                    .send()
+                    .await
+                    .and_then(Response::error_for_status)
+                    .is_ok()
             {
-                // Change it back to HTTP if it failed
-                self.0.set_scheme(HTTP).unwrap_or_else(|()| unreachable!());
+                *self.0 = https;
             }
         }
     }
@@ -183,8 +180,7 @@ impl PreDownload {
                     && error.is_redirect()
                     && let Some(final_url) = error.url()
                 {
-                    *self.0 = final_url.as_str().parse()?;
-                    *self.0.original_url_mut() = final_url.clone();
+                    self.0.replace_url(final_url.clone().try_into()?);
                 }
             }
         }

@@ -20,7 +20,6 @@ color-eyre.workspace = true
 core = { workspace = true, features = ["native-tls"] }
 futures-util.workspace = true
 indexmap.workspace = true
-jiff.workspace = true
 napi = { version = "3.16.2", features = ["async", "serde-json"] }
 napi-derive = "3.7.1"
 pulldown-cmark = { version = "0.13.6", default-features = false }

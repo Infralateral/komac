@@ -8,8 +8,7 @@ mod r#trait;
 
 pub use analyzer::Analyzer;
 pub use font_info::FontInfo;
-pub(crate) use installer_update::InstallerExt;
-pub use installer_update::{InstallerUpdate, Optional};
+pub use installer_update::{InstallerAnalysis, InstallerUpdate, Optional};
 pub use installers::{
     font::FontAnalysis,
     zip::{MatchedInstaller, Zip},

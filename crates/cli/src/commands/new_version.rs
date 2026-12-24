@@ -14,9 +14,10 @@ use inquire::{CustomType, MultiSelect, min_length};
 use secrecy::SecretString;
 use serde::Deserialize;
 use winget_types::{
-    LanguageTag, PackageIdentifier, PackageVersion, VersionManifest,
+    BoundedSet, LanguageTag, ManifestVersion, PackageIdentifier, PackageVersion, VersionManifest,
+    enumset::EnumSet,
     installer::{
-        Command, FileExtension, InstallModes, InstallerManifest, InstallerSuccessCode,
+        Command, FileExtension, InstallMode, InstallerManifest, InstallerSuccessCode,
         InstallerType, Protocol, Switches, UpgradeBehavior,
         switches::{CustomSwitch, SilentSwitch, SilentWithProgressSwitch},
     },
@@ -26,7 +27,7 @@ use winget_types::{
         ShortDescription, Tag,
     },
     url::{
-        CopyrightUrl, DecodedUrl, LicenseUrl, PackageUrl, PublisherSupportUrl, PublisherUrl,
+        CopyrightUrl, HttpUrl, LicenseUrl, PackageUrl, PublisherSupportUrl, PublisherUrl,
         ReleaseNotesUrl,
     },
 };
@@ -96,7 +97,7 @@ pub struct NewVersion {
         value_hint = clap::ValueHint::Url,
         help = fl!("arg-created-with-url"),
     )]
-    created_with_url: Option<DecodedUrl>,
+    created_with_url: Option<HttpUrl>,
 
     #[arg(
         short,
@@ -283,11 +284,12 @@ impl NewVersion {
             {
                 custom = optional_prompt::<CustomSwitch, &str>(None, None)?;
             }
-            let switches = Switches::builder()
-                .maybe_silent(silent)
-                .maybe_silent_with_progress(silent_with_progress)
-                .maybe_custom(custom)
-                .build();
+            let switches = Switches {
+                silent,
+                silent_with_progress,
+                custom,
+                ..Default::default()
+            };
             for update in mem::take(&mut analyzer.installers) {
                 overrides.push(update.overrides.clone());
                 let mut installer = update.into_installer();
@@ -304,10 +306,8 @@ impl NewVersion {
             "package_locale",
         )?;
         let mut installer_manifest = InstallerManifest {
-            package_identifier: identifier.clone(),
-            package_version: version.clone(),
-            installers,
-            ..InstallerManifest::default()
+            installers: installers.try_into()?,
+            ..InstallerManifest::new(identifier.clone(), version.clone())
         };
 
         let is_font = check_package_type(&installer_manifest)?;
@@ -318,19 +318,19 @@ impl NewVersion {
                 .iter()
                 .any(|installer| installer.r#type == Some(InstallerType::Inno))
             {
-                InstallModes::all()
+                EnumSet::all()
             } else if non_interactive {
-                InstallModes::empty()
+                EnumSet::empty()
             } else {
-                check_prompt::<InstallModes>()?
+                check_prompt::<InstallMode>()?
             };
             if !non_interactive {
                 for code in list_prompt::<InstallerSuccessCode>()? {
                     installer_manifest.return_codes.insert_success_code(code)?;
                 }
                 installer_manifest.upgrade_behavior = Some(radio_prompt::<UpgradeBehavior>()?);
-                installer_manifest.commands = list_prompt::<Command>()?;
-                installer_manifest.protocols = list_prompt::<Protocol>()?;
+                installer_manifest.commands = list_prompt::<Command>()?.try_into()?;
+                installer_manifest.protocols = list_prompt::<Protocol>()?.try_into()?;
             }
             installer_manifest.file_extensions = if installer_manifest
                 .installers
@@ -338,9 +338,9 @@ impl NewVersion {
                 .all(|installer| installer.file_extensions.is_empty())
                 && !non_interactive
             {
-                list_prompt::<FileExtension>()?
+                list_prompt::<FileExtension>()?.try_into()?
             } else {
-                BTreeSet::new()
+                BoundedSet::new()
             };
         }
 
@@ -456,8 +456,8 @@ impl NewVersion {
                     .map(|values| mem::take(&mut values.topics))
                 {
                     Some(topics) => topics,
-                    None if non_interactive => BTreeSet::new(),
-                    None => list_prompt::<Tag>()?,
+                    None if non_interactive => BoundedSet::new(),
+                    None => list_prompt::<Tag>()?.try_into()?,
                 },
             },
             agreements: input
@@ -493,7 +493,8 @@ impl NewVersion {
                 .as_mut()
                 .and_then(|input| input.icons.take())
                 .unwrap_or_default(),
-            ..DefaultLocaleManifest::default()
+            manifest_type: winget_types::ManifestType::DefaultLocale,
+            manifest_version: ManifestVersion::default(),
         };
 
         installer_manifest.normalize_with_overrides(&default_locale_manifest, &overrides);
@@ -578,7 +579,7 @@ struct NonInteractiveInput {
     publisher: Option<Publisher>,
     publisher_url: Option<PublisherUrl>,
     publisher_support_url: Option<PublisherSupportUrl>,
-    privacy_url: Option<url::Url>,
+    privacy_url: Option<HttpUrl>,
     package_name: Option<PackageName>,
     package_url: Option<PackageUrl>,
     moniker: Option<Moniker>,
@@ -589,14 +590,14 @@ struct NonInteractiveInput {
     copyright_url: Option<CopyrightUrl>,
     short_description: Option<ShortDescription>,
     description: Option<Description>,
-    tags: Option<BTreeSet<Tag>>,
-    agreements: Option<BTreeSet<Agreement>>,
+    tags: Option<BoundedSet<Tag, 16>>,
+    agreements: Option<BoundedSet<Agreement, 128>>,
     release_notes: Option<ReleaseNotes>,
     release_notes_url: Option<ReleaseNotesUrl>,
-    purchase_url: Option<url::Url>,
+    purchase_url: Option<HttpUrl>,
     installation_notes: Option<InstallationNotes>,
-    documentations: Option<BTreeSet<Documentation>>,
-    icons: Option<BTreeSet<Icon>>,
+    documentations: Option<BoundedSet<Documentation, 256>>,
+    icons: Option<BoundedSet<Icon, 1024>>,
 }
 
 #[derive(Deserialize)]
@@ -606,7 +607,7 @@ struct AdditionalLocaleInput {
     publisher: Option<Publisher>,
     publisher_url: Option<PublisherUrl>,
     publisher_support_url: Option<PublisherSupportUrl>,
-    privacy_url: Option<url::Url>,
+    privacy_url: Option<HttpUrl>,
     package_name: Option<PackageName>,
     package_url: Option<PackageUrl>,
     author: Option<Author>,
@@ -616,14 +617,14 @@ struct AdditionalLocaleInput {
     copyright_url: Option<CopyrightUrl>,
     short_description: Option<ShortDescription>,
     description: Option<Description>,
-    tags: Option<BTreeSet<Tag>>,
-    agreements: Option<BTreeSet<Agreement>>,
+    tags: Option<BoundedSet<Tag, 16>>,
+    agreements: Option<BoundedSet<Agreement, 128>>,
     release_notes: Option<ReleaseNotes>,
     release_notes_url: Option<ReleaseNotesUrl>,
-    purchase_url: Option<url::Url>,
+    purchase_url: Option<HttpUrl>,
     installation_notes: Option<InstallationNotes>,
-    documentations: Option<BTreeSet<Documentation>>,
-    icons: Option<BTreeSet<Icon>>,
+    documentations: Option<BoundedSet<Documentation, 256>>,
+    icons: Option<BoundedSet<Icon, 1024>>,
 }
 
 impl AdditionalLocaleInput {
@@ -633,9 +634,6 @@ impl AdditionalLocaleInput {
         version: &PackageVersion,
     ) -> LocaleManifest {
         LocaleManifest {
-            package_identifier: identifier.clone(),
-            package_version: version.clone(),
-            package_locale: self.package_locale,
             publisher: self.publisher,
             publisher_url: self.publisher_url,
             publisher_support_url: self.publisher_support_url,
@@ -657,7 +655,7 @@ impl AdditionalLocaleInput {
             installation_notes: self.installation_notes,
             documentations: self.documentations.unwrap_or_default(),
             icons: self.icons.unwrap_or_default(),
-            ..LocaleManifest::default()
+            ..LocaleManifest::new(identifier.clone(), version.clone(), self.package_locale)
         }
     }
 }
@@ -824,8 +822,16 @@ mod tests {
         assert!(locales[1].short_description.is_none());
 
         let manifests = Manifests {
-            installer: InstallerManifest::default(),
-            default_locale: DefaultLocaleManifest::default(),
+            installer: InstallerManifest::new(identifier.clone(), version.clone()),
+            default_locale: DefaultLocaleManifest::new(
+                identifier.clone(),
+                version.clone(),
+                "en-US".parse().unwrap(),
+                "Example".parse().unwrap(),
+                "Example Package".parse().unwrap(),
+                "MIT".parse().unwrap(),
+                "Example package".parse().unwrap(),
+            ),
             version: VersionManifest::new(
                 identifier.clone(),
                 version.clone(),
@@ -854,11 +860,12 @@ mod tests {
         let identifier: PackageIdentifier = "Example.Package".parse().unwrap();
         let version = "2.0.0".parse().unwrap();
         let mut locales = vec![LocaleManifest {
-            package_identifier: identifier.clone(),
-            package_version: "1.0.0".parse().unwrap(),
-            package_locale: "fr-FR".parse().unwrap(),
             short_description: Some("Description française".parse().unwrap()),
-            ..LocaleManifest::default()
+            ..LocaleManifest::new(
+                identifier.clone(),
+                "1.0.0".parse().unwrap(),
+                "fr-FR".parse().unwrap(),
+            )
         }];
         let mut input: NonInteractiveInput =
             serde_json::from_str(r#"{"Locales":[{"PackageLocale":"de-DE"}]}"#).unwrap();
@@ -905,11 +912,11 @@ mod tests {
     fn rejects_existing_locale_without_overwriting_it() {
         let mut input: NonInteractiveInput =
             serde_json::from_str(r#"{"Locales":[{"PackageLocale":"fr-FR"}]}"#).unwrap();
-        let mut locales = vec![LocaleManifest {
-            package_locale: "fr-FR".parse().unwrap(),
-            package_version: "1.0.0".parse().unwrap(),
-            ..LocaleManifest::default()
-        }];
+        let mut locales = vec![LocaleManifest::new(
+            "Example.Package".parse().unwrap(),
+            "1.0.0".parse().unwrap(),
+            "fr-FR".parse().unwrap(),
+        )];
         assert!(
             input
                 .add_locales(

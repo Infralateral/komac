@@ -11,7 +11,7 @@ use winget_types::{
     Manifest, PackageIdentifier, PackageVersion, VersionManifest,
     installer::InstallerManifest,
     locale::{DefaultLocaleManifest, LocaleManifest},
-    url::{DecodedUrl, ReleaseNotesUrl},
+    url::{HttpUrl, ReleaseNotesUrl},
 };
 
 use crate::{
@@ -73,7 +73,7 @@ impl Manifests {
             Change::new(
                 format!(
                     "{package_path}/{identifier}.locale.{}.yaml",
-                    self.version.default_locale()
+                    self.version.default_locale
                 ),
                 &self.default_locale,
                 created_with,
@@ -104,14 +104,14 @@ impl Manifests {
         &mut self,
         version: &PackageVersion,
         installers: &[InstallerUpdate],
-        possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
+        possible_installer_files: &HashMap<HttpUrl, Vec<Utf8PathBuf>>,
         github_values: &mut Option<GitHubValues>,
         release_notes_url: Option<&ReleaseNotesUrl>,
-    ) -> Vec<InstallerOverrides> {
+    ) -> Result<Vec<InstallerOverrides>, winget_types::TooManyItemsError> {
         self.installer.package_version.clone_from(version);
         let overrides = self
             .installer
-            .update_installers(installers, possible_installer_files);
+            .update_installers(installers, possible_installer_files)?;
 
         self.default_locale
             .update(version, github_values, release_notes_url);
@@ -121,7 +121,7 @@ impl Manifests {
         });
 
         self.version.update(version);
-        overrides
+        Ok(overrides)
     }
 }
 
@@ -153,6 +153,23 @@ where
 }
 
 #[cfg(test)]
+pub(crate) const EXAMPLE_LOCALE_YAML: &str = indoc::indoc! {"
+        PackageIdentifier: Example.App
+        PackageVersion: '2.0'
+        PackageLocale: en-US
+        Publisher: Example Software
+        PackageName: Example
+        License: MIT
+        ShortDescription: Example application
+        ManifestType: defaultLocale
+        ManifestVersion: 1.28.0
+    "};
+
+#[cfg(test)]
+pub(crate) static EXAMPLE_LOCALE: std::sync::LazyLock<DefaultLocaleManifest> =
+    std::sync::LazyLock::new(|| serde_saphyr::from_str(EXAMPLE_LOCALE_YAML).unwrap());
+
+#[cfg(test)]
 mod tests {
     use rstest::rstest;
     use serde_json::{Value, json};
@@ -163,7 +180,11 @@ mod tests {
 
     #[test]
     fn yaml_header_identifies_the_generator_as_komac() {
-        let manifest = winget_types::VersionManifest::default();
+        let manifest = winget_types::VersionManifest::new(
+            "Example.App".parse().unwrap(),
+            "1.0".parse().unwrap(),
+            "en-US".parse().unwrap(),
+        );
         let change = Change::new("Example.App.yaml", &manifest, None);
         assert!(change.manifest().starts_with(&format!(
             "# Created by Anthelion using komac v{}\r\n# yaml-language-server: $schema=",

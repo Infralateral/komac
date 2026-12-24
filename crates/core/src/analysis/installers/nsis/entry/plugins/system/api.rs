@@ -772,7 +772,7 @@ impl Engine {
                 "GetLocalTime" | "GetSystemTime" | "GetSystemTimeAsFileTime",
             ) => {
                 self.assume("utc-clock");
-                let time = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
+                let time = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
                 if function == "GetSystemTimeAsFileTime" {
                     let ticks = (time.timestamp().as_second() as u64)
                         .checked_add(11_644_473_600)?

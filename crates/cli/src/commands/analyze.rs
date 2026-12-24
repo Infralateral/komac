@@ -5,10 +5,10 @@ use camino::{Utf8Path, Utf8PathBuf};
 use clap::Parser;
 use color_eyre::{Result, eyre::ensure};
 use serde::Serialize;
-use winget_types::{Sha256String, installer::Installer};
+use winget_types::{Sha256String, installer::PartialInstaller};
 
 use crate::{
-    analysis::{Analyzer, FontAnalysis, FontInfo, InstallerUpdate, PeInfo},
+    analysis::{Analyzer, FontAnalysis, FontInfo, PeInfo},
     i18n::fl,
     manifest_output::print_manifest,
     manifests::to_yaml_string,
@@ -62,16 +62,14 @@ impl Analyze {
         };
 
         let analyzer = Analyzer::new(&mut file, file_name, FontAnalysis::Full)?;
-        let mut installers = analyzer
+        let installers = analyzer
             .installers
             .into_iter()
-            .map(InstallerUpdate::into_installer)
+            .map(|analysis| PartialInstaller {
+                sha256,
+                ..analysis.into_installer()
+            })
             .collect::<Vec<_>>();
-        if let Some(sha256) = sha256 {
-            for installer in &mut installers {
-                installer.sha_256 = sha256;
-            }
-        }
         let yaml = match (
             analyzer.pe_info.as_ref(),
             analyzer.font_info.as_ref(),
@@ -104,7 +102,7 @@ impl Analyze {
 struct AnalyzeSingleOutput<'a> {
     #[serde(rename = "PEInfo")]
     pe_info: &'a PeInfo,
-    installer: &'a Installer,
+    installer: &'a PartialInstaller,
 }
 
 #[derive(Serialize)]
@@ -112,14 +110,14 @@ struct AnalyzeSingleOutput<'a> {
 struct AnalyzeMultiOutput<'a> {
     #[serde(rename = "PEInfo")]
     pe_info: &'a PeInfo,
-    installers: &'a [Installer],
+    installers: &'a [PartialInstaller],
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct AnalyzeFontOutput<'a> {
     font_info: &'a FontInfo,
-    installer: &'a Installer,
+    installer: &'a PartialInstaller,
 }
 
 fn is_valid_file(path: &str) -> Result<Utf8PathBuf> {

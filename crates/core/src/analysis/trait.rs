@@ -1,5 +1,5 @@
-use super::InstallerUpdate;
+use super::InstallerAnalysis;
 
 pub trait Installers {
-    fn installers(&self) -> Vec<InstallerUpdate>;
+    fn installers(&self) -> Vec<InstallerAnalysis>;
 }

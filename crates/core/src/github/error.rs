@@ -36,6 +36,8 @@ pub enum GitHubError {
     YamlError(#[from] serde_saphyr::Error),
     #[error(transparent)]
     UrlParseError(#[from] url::ParseError),
+    #[error(transparent)]
+    HttpUrl(#[from] winget_types::url::HttpUrlError),
 }
 
 impl GitHubError {

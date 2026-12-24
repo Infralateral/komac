@@ -21,7 +21,7 @@ use winget_types::{
     DefaultLocaleManifest, InstallerManifest, LocaleManifest, Manifest, ManifestType,
     ManifestTypeWithLocale, PackageIdentifier, PackageVersion, VersionManifest,
     locale::{License, Publisher, ReleaseNotes, Tag},
-    url::{DecodedUrl, LicenseUrl, PackageUrl, PublisherSupportUrl, PublisherUrl, ReleaseNotesUrl},
+    url::{HttpUrl, LicenseUrl, PackageUrl, PublisherSupportUrl, PublisherUrl, ReleaseNotesUrl},
 };
 
 use super::{
@@ -194,7 +194,7 @@ impl GitHub {
                 is_manifest_file::<LocaleManifest>(
                     &file.name,
                     identifier,
-                    Some(version_manifest.default_locale()),
+                    Some(&version_manifest.default_locale),
                 )
             })
             .map(|file| serde_saphyr::from_str::<LocaleManifest>(&file.text))
@@ -206,7 +206,7 @@ impl GitHub {
                 is_manifest_file::<DefaultLocaleManifest>(
                     &file.name,
                     identifier,
-                    Some(version_manifest.default_locale()),
+                    Some(&version_manifest.default_locale),
                 )
             })
             .map(|file| serde_saphyr::from_str::<DefaultLocaleManifest>(&file.text))
@@ -489,7 +489,7 @@ impl GitHub {
     )]
     pub fn get_all_values_from_url(
         &self,
-        url: DecodedUrl,
+        url: HttpUrl,
     ) -> OptionFuture<impl Future<Output = Result<GitHubValues, GitHubError>> + Sized> {
         url.path_segments()
             .and_then(|mut parts| {
@@ -554,12 +554,15 @@ impl GitHub {
 
         let release = repository.release;
 
-        let topics = repository
-            .topics
-            .nodes
-            .into_iter()
-            .flat_map(|topic_node| Tag::new(topic_node.topic.name))
-            .collect::<BTreeSet<_>>();
+        let topics = winget_types::BoundedSet::try_from_iter(
+            repository
+                .topics
+                .nodes
+                .into_iter()
+                .flat_map(|topic_node| Tag::new(topic_node.topic.name))
+                .take(16),
+        )
+        .expect("at most 16 topics");
 
         let issues_url = if repository.has_issues_enabled {
             format!("https://github.com/{owner}/{repo}/issues")
@@ -661,7 +664,7 @@ impl GitHub {
         #[builder(default)] automated: bool,
         #[builder(default)] draft: bool,
         created_with: Option<&str>,
-        created_with_url: Option<&DecodedUrl>,
+        created_with_url: Option<&HttpUrl>,
     ) -> Result<create_pull_request::PullRequest, GitHubError> {
         let font = changes
             .iter()
@@ -731,7 +734,7 @@ pub struct GitHubValues {
     pub package_url: PackageUrl,
     pub release_notes: Option<ReleaseNotes>,
     pub release_notes_url: Option<ReleaseNotesUrl>,
-    pub topics: BTreeSet<Tag>,
+    pub topics: winget_types::BoundedSet<Tag, 16>,
 }
 
 impl GitHubValues {

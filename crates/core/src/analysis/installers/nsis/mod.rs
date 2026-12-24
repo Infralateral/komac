@@ -34,13 +34,13 @@ use registry::Registry;
 use state::NsisState;
 use strsim::levenshtein;
 use tracing::{debug, error, warn};
-use typed_path::{Utf8Component, Utf8WindowsPath, Utf8WindowsPathBuf};
+use typed_path::{Utf8Component, Utf8WindowsPathBuf};
 use variables::Variables;
 use winget_types::{
     LanguageTag,
     installer::{
         AppsAndFeaturesEntries, AppsAndFeaturesEntry, Architecture, InstallationMetadata,
-        Installer, InstallerType, Scope, Switches,
+        InstallerType, PartialInstaller, Scope, Switches,
     },
 };
 
@@ -56,7 +56,7 @@ use super::{
 };
 use crate::{
     analysis::{
-        InstallerExt, InstallerUpdate, Installers, Optional, extensions::FileExtension,
+        InstallerAnalysis, Installers, Optional, extensions::FileExtension,
         installers::nsis::first_header::finder::FirstHeaderFinder,
     },
     traits::{FromMachine, IntoWingetArchitecture},
@@ -369,7 +369,7 @@ fn has_arm64_payload(entries: &[Entry], decode: impl Fn(i32) -> String) -> bool 
 }
 
 impl Installers for Nsis {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         let product_code = self.registry.product_code().or_else(|| {
             self.literal_arp_entries
                 .iter()
@@ -391,40 +391,43 @@ impl Installers for Nsis {
                 detected_scope.or(install_directory_scope).into()
             }
         };
-        let mut apps_and_features_entries = self
-            .registry
-            .uninstall_entries()
-            .filter_map(|(_, code, values)| {
-                let name = Registry::uninstall_value(values, "DisplayName");
-                let publisher = Registry::uninstall_value(values, "Publisher");
-                let version = Registry::uninstall_value(values, "DisplayVersion");
-                (name.is_some() || publisher.is_some() || version.is_some()).then(|| {
-                    AppsAndFeaturesEntry::builder()
-                        .maybe_display_name(name.cloned())
-                        .maybe_publisher(publisher.cloned())
-                        .maybe_display_version(version.cloned())
-                        .product_code(code)
-                        .build()
+        let mut apps_and_features_entries = AppsAndFeaturesEntries::try_from_iter(
+            self.registry
+                .uninstall_entries()
+                .filter_map(|(_, code, values)| {
+                    let name = Registry::uninstall_value(values, "DisplayName");
+                    let publisher = Registry::uninstall_value(values, "Publisher");
+                    let version = Registry::uninstall_value(values, "DisplayVersion");
+                    (name.is_some() || publisher.is_some() || version.is_some()).then(|| {
+                        AppsAndFeaturesEntry {
+                            display_name: name.and_then(|value| value.parse().ok()),
+                            publisher: publisher.and_then(|value| value.parse().ok()),
+                            display_version: version.and_then(|value| value.parse().ok()),
+                            product_code: code.parse().ok(),
+                            ..Default::default()
+                        }
+                    })
                 })
-            })
-            .collect::<AppsAndFeaturesEntries>();
+                .take(AppsAndFeaturesEntries::MAX_ITEMS),
+        )
+        .expect("limited to the schema maximum");
 
         if apps_and_features_entries.is_empty() {
             apps_and_features_entries = self.literal_arp_entries.clone();
         }
 
-        let installer = Installer {
+        let installer = PartialInstaller {
             locale: LanguageId::from_id(self.primary_language_id)
                 .tag()
                 .parse::<LanguageTag>()
                 .ok(),
-            architecture: self.architecture,
+            architecture: Some(self.architecture),
             r#type: if self.is_portable {
                 Some(InstallerType::Portable)
             } else {
                 Some(InstallerType::Nullsoft)
             },
-            product_code: product_code.map(str::to_owned),
+            product_code: product_code.and_then(|value| value.parse().ok()),
             apps_and_features_entries,
             installation_metadata: InstallationMetadata::new_install_location(
                 self.install_directory
@@ -452,18 +455,21 @@ impl Installers for Nsis {
                                 .eq_ignore_ascii_case(RELATIVE_TEMP_FOLDER)
                         })
                     })
-                    .map(Utf8WindowsPath::to_path_buf),
+                    .and_then(|path| path.as_str().parse().ok()),
             ),
-            ..Installer::default()
+            ..Default::default()
         };
 
         if let Some(switches) = self.scope_switches.filter(|_| !self.is_portable) {
             switches
                 .switches()
                 .into_iter()
-                .map(|(switch, scope)| Installer {
+                .map(|(switch, scope)| PartialInstaller {
                     scope: Some(scope),
-                    switches: Switches::builder().custom(switch.parse().unwrap()).build(),
+                    switches: Switches {
+                        custom: Some(switch.parse().unwrap()),
+                        ..Default::default()
+                    },
                     installation_metadata: if install_directory_scope == Some(scope) {
                         installer.installation_metadata.clone()
                     } else {
@@ -471,10 +477,10 @@ impl Installers for Nsis {
                     },
                     ..installer.clone()
                 })
-                .map(InstallerUpdate::from)
+                .map(InstallerAnalysis::from)
                 .collect()
         } else {
-            vec![installer.update(scope, None)]
+            vec![InstallerAnalysis::new(installer, scope, None)]
         }
     }
 }
@@ -534,13 +540,12 @@ mod tests {
         nsis.registry
             .remove_key(RegRoot::HKEY_LOCAL_MACHINE, UNINSTALL_KEY);
         nsis.install_directory = None;
-        nsis.literal_arp_entries = std::iter::once(
-            AppsAndFeaturesEntry::builder()
-                .product_code("Fallback.App")
-                .publisher("Literal Publisher")
-                .build(),
-        )
-        .collect();
+        nsis.literal_arp_entries = AppsAndFeaturesEntry {
+            product_code: "Fallback.App".parse().ok(),
+            publisher: "Literal Publisher".parse().ok(),
+            ..Default::default()
+        }
+        .into();
         let installer = nsis.installers().remove(0).into_installer();
         assert_eq!(installer.product_code.as_deref(), Some("Fallback.App"));
         assert_eq!(installer.scope, None);
@@ -584,7 +589,7 @@ mod tests {
         let installers = nsis
             .installers()
             .into_iter()
-            .map(InstallerUpdate::into_installer)
+            .map(InstallerAnalysis::into_installer)
             .collect::<Vec<_>>();
         assert_eq!(installers.len(), 2);
         assert_eq!(installers[0].scope, Some(Scope::User));
@@ -593,33 +598,37 @@ mod tests {
         assert!(installers[1].installation_metadata.is_empty());
         assert_eq!(
             installers[0].switches,
-            Switches::builder()
-                .custom("/currentuser".parse().unwrap())
-                .build()
+            Switches {
+                custom: Some("/currentuser".parse().unwrap()),
+                ..Default::default()
+            }
         );
         assert_eq!(
             installers[1].switches,
-            Switches::builder()
-                .custom("/allusers".parse().unwrap())
-                .build()
+            Switches {
+                custom: Some("/allusers".parse().unwrap()),
+                ..Default::default()
+            }
         );
         nsis.scope_switches = Some(scope_switches::ScopeSwitches::Tauri);
         let installers = nsis
             .installers()
             .into_iter()
-            .map(InstallerUpdate::into_installer)
+            .map(InstallerAnalysis::into_installer)
             .collect::<Vec<_>>();
         assert_eq!(
             installers[0].switches,
-            Switches::builder()
-                .custom("/CurrentUser".parse().unwrap())
-                .build()
+            Switches {
+                custom: Some("/CurrentUser".parse().unwrap()),
+                ..Default::default()
+            }
         );
         assert_eq!(
             installers[1].switches,
-            Switches::builder()
-                .custom("/AllUsers".parse().unwrap())
-                .build()
+            Switches {
+                custom: Some("/AllUsers".parse().unwrap()),
+                ..Default::default()
+            }
         );
         nsis.is_portable = true;
         assert_eq!(nsis.installers().len(), 1);

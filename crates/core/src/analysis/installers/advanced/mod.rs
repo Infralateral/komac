@@ -19,7 +19,7 @@ use zerocopy::IntoBytes;
 
 use super::msi::Msi;
 use crate::{
-    analysis::{InstallerUpdate, Installers},
+    analysis::{InstallerAnalysis, Installers},
     read::ReadBytesExt,
 };
 
@@ -105,7 +105,7 @@ impl AdvancedInstaller {
 }
 
 impl Installers for AdvancedInstaller {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         self.installers
             .iter()
             .map(|msi| {
@@ -114,19 +114,22 @@ impl Installers for AdvancedInstaller {
                 installer.r#type = Some(InstallerType::AdvancedInstaller);
 
                 // https://www.advancedinstaller.com/user-guide/exe-setup-file.html#proprietary-command-line-switches-for-the-exe-setup
-                installer.switches = Switches::builder()
-                    .silent("/exenoui /quiet".parse().unwrap())
-                    .silent_with_progress("/exenoui /passive".parse().unwrap())
-                    .install_location(r#"APPDIR="<INSTALLPATH>""#.parse().unwrap())
-                    .log(r#"/log "<LOGPATH>""#.parse().unwrap())
-                    .custom(installer.switches.custom().cloned().map_or_else(
-                        || "/norestart".parse().unwrap(),
-                        |mut custom| {
-                            custom.push("/norestart");
-                            custom
-                        },
-                    ))
-                    .build();
+                let mut custom = installer
+                    .switches
+                    .custom
+                    .take()
+                    .unwrap_or_else(|| "/norestart".parse().unwrap());
+                if custom.as_str() != "/norestart" {
+                    let _ = custom.push("/norestart");
+                }
+                installer.switches = Switches {
+                    silent: Some("/exenoui /quiet".parse().unwrap()),
+                    silent_with_progress: Some("/exenoui /passive".parse().unwrap()),
+                    install_location: Some(r#"APPDIR="<INSTALLPATH>""#.parse().unwrap()),
+                    log: Some(r#"/log "<LOGPATH>""#.parse().unwrap()),
+                    custom: Some(custom),
+                    ..Default::default()
+                };
 
                 // https://www.advancedinstaller.com/user-guide/exe-setup-file.html#return-code
                 installer.return_codes = ReturnCodes::try_new([], expected_return_codes())
@@ -138,20 +141,22 @@ impl Installers for AdvancedInstaller {
                     .iter()
                     .any(|(key, value)| key == "ARPSYSTEMCOMPONENT" && value == "1")
                     && let Some(template) = installer.apps_and_features_entries.iter().next()
+                    && let Some(version) = &template.display_version
                 {
                     let product_code = format!(
                         "{} {}",
                         template.display_name.as_deref().unwrap_or_default(),
-                        template.display_version.as_ref().unwrap()
+                        version
                     );
-                    installer.product_code = Some(product_code.clone());
-                    installer.apps_and_features_entries = AppsAndFeaturesEntry::builder()
-                        .maybe_display_name(template.display_name.as_deref())
-                        .maybe_display_version(template.display_version.clone())
-                        .maybe_publisher(template.publisher.as_deref())
-                        .maybe_product_code(Some(product_code))
-                        .build()
-                        .into();
+                    installer.product_code = product_code.parse().ok();
+                    installer.apps_and_features_entries = AppsAndFeaturesEntry {
+                        display_name: template.display_name.clone(),
+                        display_version: template.display_version.clone(),
+                        publisher: template.publisher.clone(),
+                        product_code: installer.product_code.clone(),
+                        ..Default::default()
+                    }
+                    .into();
                 }
 
                 update

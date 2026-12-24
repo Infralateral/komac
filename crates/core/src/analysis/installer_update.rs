@@ -1,4 +1,10 @@
-use winget_types::installer::{ElevationRequirement, Installer, Scope};
+use winget_types::{
+    Sha256String,
+    installer::{
+        Architecture, ElevationRequirement, Installer, PartialInstaller, ReleaseDate, Scope,
+    },
+    url::HttpUrl,
+};
 
 use crate::manifests::InstallerOverrides;
 
@@ -35,7 +41,7 @@ impl<T> Optional<T> {
 }
 
 /// Analysis keeps explicit removals until the previous manifest values are known.
-#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct InstallerUpdate {
     pub installer: Installer,
     pub overrides: InstallerOverrides,
@@ -43,38 +49,77 @@ pub struct InstallerUpdate {
     pub elevation_requirement: Optional<ElevationRequirement>,
 }
 
-pub(crate) trait InstallerExt {
-    /// Replace the installer's scope and elevation with explicit analysis decisions.
-    #[must_use]
-    fn update(
-        self,
-        scope: impl Into<Optional<Scope>>,
-        elevation_requirement: impl Into<Optional<ElevationRequirement>>,
-    ) -> InstallerUpdate;
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstallerAnalysis {
+    pub installer: PartialInstaller,
+    pub scope: Optional<Scope>,
+    pub elevation_requirement: Optional<ElevationRequirement>,
 }
 
-impl InstallerExt for Installer {
-    fn update(
-        mut self,
+impl From<PartialInstaller> for InstallerAnalysis {
+    fn from(installer: PartialInstaller) -> Self {
+        let scope = installer.scope;
+        let elevation = installer.elevation_requirement;
+        Self::new(installer, scope, elevation)
+    }
+}
+
+impl InstallerAnalysis {
+    pub(crate) fn new(
+        mut installer: PartialInstaller,
         scope: impl Into<Optional<Scope>>,
         elevation_requirement: impl Into<Optional<ElevationRequirement>>,
-    ) -> InstallerUpdate {
-        self.scope = None;
-        self.elevation_requirement = None;
-        InstallerUpdate {
-            installer: self,
-            overrides: InstallerOverrides::default(),
+    ) -> Self {
+        installer.scope = None;
+        installer.elevation_requirement = None;
+        Self {
+            installer,
             scope: scope.into(),
             elevation_requirement: elevation_requirement.into(),
         }
     }
+
+    #[must_use]
+    pub fn into_installer(mut self) -> PartialInstaller {
+        if self.installer.architecture == Some(Architecture::Neutral) {
+            self.installer.architecture = None;
+        }
+        self.installer.scope = self.scope.resolve(None);
+        self.installer.elevation_requirement = self.elevation_requirement.resolve(None);
+        self.installer
+    }
+
+    pub fn with_download(
+        self,
+        url: HttpUrl,
+        sha256: Sha256String,
+        release_date: Option<ReleaseDate>,
+        architecture: Option<Architecture>,
+    ) -> color_eyre::Result<InstallerUpdate> {
+        let architecture = architecture.or(self.installer.architecture).ok_or_else(|| {
+            color_eyre::eyre::eyre!(
+                "Could not determine the architecture for {url}. Specify an Architecture override."
+            )
+        })?;
+        let mut installer = self.installer.complete(architecture, url, sha256);
+        installer.release_date = release_date;
+        Ok(InstallerUpdate {
+            installer,
+            scope: self.scope,
+            elevation_requirement: self.elevation_requirement,
+            overrides: InstallerOverrides::default(),
+        })
+    }
 }
 
 impl From<Installer> for InstallerUpdate {
-    fn from(installer: Installer) -> Self {
-        let scope = installer.scope;
-        let elevation = installer.elevation_requirement;
-        installer.update(scope, elevation)
+    fn from(mut installer: Installer) -> Self {
+        Self {
+            scope: installer.scope.take().into(),
+            elevation_requirement: installer.elevation_requirement.take().into(),
+            installer,
+            overrides: InstallerOverrides::default(),
+        }
     }
 }
 
@@ -135,15 +180,17 @@ mod tests {
 
     #[test]
     fn explicit_updates_replace_existing_fields_for_both_scopes() {
-        let installer = Installer {
+        let installer = PartialInstaller {
             scope: Some(Scope::Machine),
             elevation_requirement: Some(ElevationRequirement::ElevationRequired),
-            ..Installer::default()
+            ..Default::default()
         };
         for scope in [Scope::Machine, Scope::User] {
-            let update = installer
-                .clone()
-                .update(scope, ElevationRequirement::ElevatesSelf);
+            let update = InstallerAnalysis::new(
+                installer.clone(),
+                scope,
+                ElevationRequirement::ElevatesSelf,
+            );
             assert_eq!(update.installer.scope, None);
             assert_eq!(update.installer.elevation_requirement, None);
             let resolved = update.into_installer();

@@ -62,7 +62,9 @@ pub fn prompt_existing_pr(package: &Package<'_, '_, Versioned>) -> Result<bool> 
         return Ok(true);
     };
 
-    let created_at = pull_request.created_at.to_zoned(TimeZone::system());
+    let created_at = pull_request
+        .created_at
+        .to_zoned_datetime(TimeZone::system());
     println!(
         "{}",
         fl!(

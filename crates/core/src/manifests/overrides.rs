@@ -1,15 +1,17 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    mem,
     sync::Arc,
 };
 
-use compact_str::CompactString;
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use winget_types::{
-    Version,
-    installer::{AppsAndFeaturesEntry, Architecture, Installer, InstallerType},
+    BoundedString, BoundedVec,
+    enumset::EnumSet,
+    installer::{
+        AppsAndFeaturesEntry, Architecture, Capabilities, DisplayVersion, Installer, InstallerType,
+        PartialInstaller,
+    },
 };
 
 /// Keep presence separate from the typed value so false, null and empty lists can
@@ -20,15 +22,14 @@ pub struct InstallerOverrides(Option<Arc<Patch>>);
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 struct Patch {
     fields: BTreeSet<&'static str>,
-    values: Installer,
-    entries: Vec<EntryPatch>,
+    values: PartialInstaller,
+    entries: BoundedVec<EntryPatch, 128>,
     objects: BTreeMap<&'static str, ObjectFields>,
 }
 
 #[derive(Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 struct ObjectFields {
     supplied: BTreeSet<&'static str>,
-    cleared: BTreeSet<&'static str>,
 }
 
 impl ObjectFields {
@@ -39,26 +40,21 @@ impl ObjectFields {
     ) -> Result<Self, String> {
         if value.is_null() {
             *value = Value::Object(Map::new());
-            let all = allowed.iter().copied().collect::<BTreeSet<_>>();
             return Ok(Self {
-                supplied: all.clone(),
-                cleared: all,
+                supplied: allowed.iter().copied().collect(),
             });
         }
         let map = value
             .as_object()
             .ok_or_else(|| format!("Invalid {name}: expected an object or null"))?;
         let mut fields = Self::default();
-        for (key, value) in map {
+        for key in map.keys() {
             let field = allowed
                 .iter()
                 .copied()
                 .find(|&field| field == key)
                 .ok_or_else(|| format!("Unknown {name} field {key:?}"))?;
             fields.supplied.insert(field);
-            if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
-                fields.cleared.insert(field);
-            }
         }
         Ok(fields)
     }
@@ -94,15 +90,11 @@ macro_rules! installer_override_fields {
     ($emit:ident) => {
         $emit! {
             "Platform" => platform: Vec<Platform>,
-            "Architecture" => architecture: Architecture,
             "NestedInstallerFiles" => nested_installer_files: Vec<NestedInstallerFile>,
-            "InstallerUrl" => url: String,
             "InstallModes" => install_modes: Vec<InstallMode>,
             "Commands" => commands: Vec<String>,
             "Protocols" => protocols: Vec<String>,
             "FileExtensions" => file_extensions: Vec<String>,
-            "Capabilities" => capabilities: Vec<String>,
-            "RestrictedCapabilities" => restricted_capabilities: Vec<String>,
             "InstallerAbortsTerminal" => aborts_terminal: bool,
             "InstallLocationRequired" => install_location_required: bool,
             "RequireExplicitUpgrade" => require_explicit_upgrade: bool,
@@ -117,7 +109,7 @@ macro_rules! installer_override_fields {
                 "InstallerType" => r#type: InstallerType,
                 "NestedInstallerType" => nested_installer_type: NestedInstallerType,
                 "Scope" => scope: Scope,
-                "SignatureSha256" => signature_sha_256: String,
+                "SignatureSha256" => signature_sha256: String,
                 "UpgradeBehavior" => upgrade_behavior: UpgradeBehavior,
                 "PackageFamilyName" => package_family_name: String,
                 "ProductCode" => product_code: String,
@@ -151,17 +143,21 @@ macro_rules! installer_override_fields {
                 }
             }
             special {
+                "Architecture" => architecture: Architecture,
+                "InstallerUrl" => url: String,
+                "RestrictedCapabilities" => restricted_capabilities: Vec<String>,
+                "Capabilities" => capabilities: Vec<String>,
                 "AppsAndFeaturesEntries" => apps_and_features_entries: Vec<AppsAndFeaturesEntryOverride>,
                 "InstallerSuccessCodes" => installer_success_codes: Vec<i64>,
                 "ExpectedReturnCodes" => expected_return_codes: Vec<ExpectedReturnCode>,
             }
             // Entry fields have a native value type and a wire representation.
             entries {
-                "DisplayName" => display_name: CompactString => String,
-                "Publisher" => publisher: CompactString => String,
-                "DisplayVersion" => display_version: Version => String,
-                "ProductCode" => product_code: String => String,
-                "UpgradeCode" => upgrade_code: String => String,
+                "DisplayName" => display_name: BoundedString<256> => String,
+                "Publisher" => publisher: BoundedString<256> => String,
+                "DisplayVersion" => display_version: DisplayVersion => String,
+                "ProductCode" => product_code: BoundedString<255> => String,
+                "UpgradeCode" => upgrade_code: BoundedString<255> => String,
                 "InstallerType" => installer_type: InstallerType => InstallerType,
             }
         }
@@ -179,8 +175,10 @@ macro_rules! installer_fields {
         entries { $($key:literal => $entry:ident: $native:ty => $wire:ty,)* }
     ) => {
         const FIELDS: &[&str] = &[$($name,)* $($nullable,)* $($object,)* $($special,)*];
-        fn parse_field(installer: &mut Installer, name: &str, value: Value) -> serde_json::Result<()> {
+        fn parse_field(installer: &mut PartialInstaller, name: &str, value: Value) -> serde_json::Result<()> {
             match name {
+                "Architecture" => installer.architecture = Some(serde_json::from_value(value)?),
+                "InstallerUrl" => installer.url = Some(serde_json::from_value(value)?),
                 $($name => installer.$field = serde_json::from_value(value)?,)*
                 $($nullable => installer.$optional = serde_json::from_value(value)?,)*
                 $($object => installer.$member = serde_json::from_value(value)?,)*
@@ -190,6 +188,12 @@ macro_rules! installer_fields {
         }
 
         fn apply_fields(patch: &Patch, installer: &mut Installer) {
+            if let Some(architecture) = patch.values.architecture {
+                installer.architecture = architecture;
+            }
+            if let Some(url) = &patch.values.url {
+                installer.url.clone_from(url);
+            }
             for field in &patch.fields {
                 match *field {
                     $($name => installer.$field.clone_from(&patch.values.$field),)*
@@ -209,7 +213,11 @@ macro_rules! installer_fields {
         fn apply_objects(patch: &Patch, installer: &mut Installer) {
             $(
                 if let Some(fields) = patch.objects.get($object) {
-                    installer_fields!(@merge $member, installer, patch, fields, $($property => $part,)*);
+                    $(
+                        if fields.supplied.contains($property) {
+                            installer.$member.$part.clone_from(&patch.values.$member.$part);
+                        }
+                    )*
                 }
             )*
         }
@@ -229,41 +237,6 @@ macro_rules! installer_fields {
             }
         }
     };
-    (@merge dependencies, $target:ident, $patch:ident, $fields:ident, $($key:literal => $part:ident,)*) => {
-        $(
-            if $fields.supplied.contains($key) {
-                $target.dependencies.$part.clone_from(&$patch.values.dependencies.$part);
-            }
-        )*
-    };
-    (@merge $member:ident, $target:ident, $patch:ident, $fields:ident, $($key:literal => $part:ident,)*) => {
-        let fallback = without_cleared_fields(mem::take(&mut $target.$member), $fields);
-        $target.$member = $patch.values.$member.clone().or(fallback);
-    };
-}
-
-// Switches and installation metadata expose a typed merge but no field setters.
-// Remove explicit clears from the fallback before filling in omitted values.
-fn without_cleared_fields<T: Serialize + DeserializeOwned + Default>(
-    original: T,
-    fields: &ObjectFields,
-) -> T {
-    if fields.cleared.is_empty() {
-        return original;
-    }
-    let mut value = serde_json::to_value(&original).expect("installer metadata is serializable");
-    let Some(map) = value.as_object_mut() else {
-        return original;
-    };
-    let count = map.len();
-    map.retain(|key, _| !fields.cleared.contains(key.as_str()));
-    if map.len() == count {
-        return original;
-    }
-    if map.is_empty() {
-        return T::default();
-    }
-    serde_json::from_value(value).expect("installer metadata with optional fields removed")
 }
 
 installer_override_fields!(installer_fields);
@@ -273,9 +246,10 @@ impl InstallerOverrides {
         entries: impl IntoIterator<Item = (String, Value)>,
     ) -> Result<Self, String> {
         let mut fields = BTreeSet::new();
-        let mut values = Installer::default();
+        let mut values = PartialInstaller::default();
         let mut codes = Map::new();
-        let mut entry_patches = Vec::new();
+        let mut capabilities = Map::new();
+        let mut entry_patches = BoundedVec::new();
         let mut objects = BTreeMap::new();
         for (key, mut value) in entries {
             if key.eq_ignore_ascii_case("InstallerSha256") {
@@ -297,6 +271,8 @@ impl InstallerOverrides {
             if name == "AppsAndFeaturesEntries" {
                 entry_patches = serde_json::from_value(value)
                     .map_err(|error| format!("Invalid {name}: {error}"))?;
+            } else if matches!(name, "Capabilities" | "RestrictedCapabilities") {
+                capabilities.insert(name.to_owned(), value);
             } else if matches!(name, "InstallerSuccessCodes" | "ExpectedReturnCodes") {
                 codes.insert(name.to_owned(), value);
             } else {
@@ -306,6 +282,10 @@ impl InstallerOverrides {
         }
         if fields.is_empty() {
             return Ok(Self::default());
+        }
+        if !capabilities.is_empty() {
+            values.capabilities = serde_json::from_value(Value::Object(capabilities))
+                .map_err(|error| format!("Invalid capabilities: {error}"))?;
         }
         if !codes.is_empty() {
             values.return_codes = serde_json::from_value(Value::Object(codes))
@@ -321,11 +301,7 @@ impl InstallerOverrides {
 
     #[must_use]
     pub fn architecture(&self) -> Option<Architecture> {
-        let patch = self.0.as_ref()?;
-        patch
-            .fields
-            .contains("Architecture")
-            .then_some(patch.values.architecture)
+        self.0.as_ref()?.values.architecture
     }
 
     #[must_use]
@@ -349,19 +325,26 @@ impl InstallerOverrides {
         &self,
         previous: Option<&Installer>,
     ) -> (Option<InstallerType>, Vec<String>) {
-        let source = |field| {
-            if self.contains(field) {
-                self.0.as_ref().map(|patch| &patch.values)
-            } else {
-                previous
-            }
+        let installer_type = match self
+            .0
+            .as_ref()
+            .filter(|patch| patch.fields.contains("InstallerType"))
+        {
+            Some(patch) => patch.values.r#type,
+            None => previous.and_then(|installer| installer.r#type),
         };
-        let installer_type = source("InstallerType").and_then(|installer| installer.r#type);
-        let paths = source("NestedInstallerFiles")
-            .into_iter()
-            .flat_map(|installer| &installer.nested_installer_files)
-            .map(|file| file.relative_file_path.to_string())
-            .collect();
+        let paths = match self
+            .0
+            .as_ref()
+            .filter(|patch| patch.fields.contains("NestedInstallerFiles"))
+        {
+            Some(patch) => Some(&patch.values.nested_installer_files),
+            None => previous.map(|installer| &installer.nested_installer_files),
+        }
+        .into_iter()
+        .flatten()
+        .map(|file| file.relative_file_path.to_string())
+        .collect();
         (installer_type, paths)
     }
 
@@ -381,6 +364,23 @@ impl InstallerOverrides {
     pub(crate) fn apply_before_inheritance(&self, installer: &mut Installer) {
         let Some(patch) = &self.0 else { return };
         apply_fields(patch, installer);
+        let unrestricted = patch.fields.contains("Capabilities");
+        let restricted = patch.fields.contains("RestrictedCapabilities");
+        if unrestricted || restricted {
+            let inherited = Capabilities::new(
+                if unrestricted {
+                    EnumSet::empty()
+                } else {
+                    installer.capabilities.unrestricted()
+                },
+                if restricted {
+                    EnumSet::empty()
+                } else {
+                    installer.capabilities.restricted()
+                },
+            );
+            installer.capabilities = patch.values.capabilities.or(inherited);
+        }
         if patch.fields.contains("AppsAndFeaturesEntries") {
             let entries = &mut installer.apps_and_features_entries;
             if patch.entries.is_empty() {
@@ -388,7 +388,9 @@ impl InstallerOverrides {
             } else {
                 // Keep indexes stable across analysis, manifest merge and normalization.
                 while entries.iter().len() < patch.entries.len() {
-                    entries.push(AppsAndFeaturesEntry::default());
+                    entries
+                        .push(AppsAndFeaturesEntry::default())
+                        .expect("override count is bounded");
                 }
                 for (entry, change) in entries.iter_mut().zip(&patch.entries) {
                     change.apply(entry);
@@ -419,10 +421,7 @@ mod tests {
     use std::collections::HashMap;
 
     use serde_json::json;
-    use winget_types::{
-        installer::{InstallerManifest, Scope},
-        locale::DefaultLocaleManifest,
-    };
+    use winget_types::installer::{InstallerManifest, Scope};
 
     use super::*;
     use crate::{analysis::InstallerUpdate, manifests::Url, traits::InstallerManifestExt};
@@ -435,7 +434,11 @@ mod tests {
             "https://example.com/a.exe?key=a=b"
         );
         assert_eq!(url.as_str(), url.original_url().as_str());
-        let mut installer = Installer::default();
+        let mut installer = Installer::new(
+            Architecture::X64,
+            "https://example.com/app.exe".parse().unwrap(),
+            [0xAB; 32].into(),
+        );
         url.overrides.apply(&mut installer);
         assert_eq!(installer.architecture, Architecture::Arm64);
         assert_eq!(installer.scope, Some(Scope::User));
@@ -452,29 +455,29 @@ mod tests {
     fn preserves_explicit_defaults_and_locale_through_manifest_update() {
         let url: Url = "https://example.com/a.exe|Architecture=x64|Scope=null|InstallerLocale=fr-FR|RequireExplicitUpgrade=false|Commands=[]|InstallerType=portable".parse().unwrap();
         let previous = Installer {
-            url: url.inner().clone(),
-            architecture: Architecture::X64,
             scope: Some(Scope::Machine),
             r#type: Some(InstallerType::Exe),
             commands: ["old".parse().unwrap()].into(),
-            ..Installer::default()
+            ..Installer::new(Architecture::X64, url.inner().clone(), [0xAB; 32].into())
         };
         let mut update = InstallerUpdate::from(previous.clone());
         let digest =
             winget_types::Sha256String::hash_from_reader(&b"downloaded installer"[..]).unwrap();
-        update.installer.sha_256 = digest;
+        update.installer.sha256 = digest;
         update.apply_overrides(&url.overrides);
         let mut manifest = InstallerManifest {
             require_explicit_upgrade: true,
-            installers: vec![previous],
-            ..InstallerManifest::default()
+            installers: [previous].into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        let patches = manifest.update_installers(&[update], &HashMap::new());
-        manifest.normalize_with_overrides(&DefaultLocaleManifest::default(), &patches);
+        let patches = manifest
+            .update_installers(&[update], &HashMap::new())
+            .unwrap();
+        manifest.normalize_with_overrides(&crate::manifests::EXAMPLE_LOCALE, &patches);
         manifest.flatten();
         let installer = &manifest.installers[0];
         assert_eq!(installer.locale.as_ref().unwrap().to_string(), "fr-FR");
-        assert_eq!(installer.sha_256, digest);
+        assert_eq!(installer.sha256, digest);
         assert_eq!(installer.scope, None);
         assert!(!installer.require_explicit_upgrade);
         assert!(installer.commands.is_empty());
@@ -506,10 +509,8 @@ mod tests {
         )
         .unwrap();
         let installer = Installer {
-            url: url.inner().clone(),
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Exe),
-            ..Installer::default()
+            ..Installer::new(Architecture::X64, url.inner().clone(), [0xAB; 32].into())
         };
         let mut update = InstallerUpdate::from(Installer {
             switches: serde_json::from_value(json!({"Log": "/log"})).unwrap(),
@@ -532,11 +533,13 @@ mod tests {
                 "PackageDependencies": [{"PackageIdentifier": "Example.Library"}]
             }))
             .unwrap(),
-            installers: vec![installer],
-            ..InstallerManifest::default()
+            installers: [installer].into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        let patches = manifest.update_installers(&[update], &HashMap::new());
-        manifest.normalize_with_overrides(&DefaultLocaleManifest::default(), &patches);
+        let patches = manifest
+            .update_installers(&[update], &HashMap::new())
+            .unwrap();
+        manifest.normalize_with_overrides(&crate::manifests::EXAMPLE_LOCALE, &patches);
         manifest.flatten();
         let result = serde_json::to_value(&manifest.installers[0]).unwrap();
         assert_eq!(
@@ -570,7 +573,11 @@ mod tests {
             }))
             .unwrap(),
             dependencies: serde_json::from_value(json!({"WindowsFeatures": ["One"]})).unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         assert!(url.overrides.contains_switch("Log"));
         assert!(!url.overrides.contains_switch("Silent"));
@@ -607,25 +614,25 @@ mod tests {
         )
         .unwrap();
         let detected = Installer {
-            url: url.inner().clone(),
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Wix),
-            product_code: Some("product".into()),
+            product_code: Some("product".parse().unwrap()),
             apps_and_features_entries: serde_json::from_value(json!([
                 { "DisplayName": "SUMO", "ProductCode": "product", "UpgradeCode": "shared" },
                 { "Publisher": "Other", "UpgradeCode": "unrelated" }
             ]))
             .unwrap(),
-            ..Installer::default()
+            ..Installer::new(Architecture::X64, url.inner().clone(), [0xAB; 32].into())
         };
         let mut update = InstallerUpdate::from(detected.clone());
         update.apply_overrides(&url.overrides);
         let mut manifest = InstallerManifest {
-            installers: vec![detected],
-            ..InstallerManifest::default()
+            installers: [detected].into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        let patches = manifest.update_installers(&[update], &HashMap::new());
-        manifest.normalize_with_overrides(&DefaultLocaleManifest::default(), &patches);
+        let patches = manifest
+            .update_installers(&[update], &HashMap::new())
+            .unwrap();
+        manifest.normalize_with_overrides(&crate::manifests::EXAMPLE_LOCALE, &patches);
         manifest.flatten();
         let installer = &manifest.installers[0];
         assert_eq!(installer.product_code.as_deref(), Some("product"));
@@ -645,7 +652,11 @@ mod tests {
                 { "DisplayName": "App", "DisplayVersion": "1.0" }
             ]))
             .unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let url: Url = r#"https://example.com/app.msi|AppsAndFeaturesEntries=[{"DisplayVersion":"2.0"},{"InstallerType":"msi"}]"#.parse().unwrap();
         url.overrides.apply(&mut installer);
@@ -673,14 +684,18 @@ mod tests {
                 { "ProductCode": "other", "Publisher": "Old" }
             ]))
             .unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         url.overrides.apply(&mut installer);
         let mut manifest = InstallerManifest {
-            installers: vec![installer],
-            ..InstallerManifest::default()
+            installers: [installer].into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        manifest.normalize_with_overrides(&DefaultLocaleManifest::default(), &[url.overrides]);
+        manifest.normalize_with_overrides(&crate::manifests::EXAMPLE_LOCALE, &[url.overrides]);
         manifest.flatten();
         assert_eq!(
             serde_json::to_value(&manifest.installers[0].apps_and_features_entries).unwrap(),

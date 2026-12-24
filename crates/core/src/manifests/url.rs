@@ -6,22 +6,22 @@ use std::{
 
 use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
-use winget_types::{installer::Architecture, url::DecodedUrl};
+use winget_types::{installer::Architecture, url::HttpUrl};
 
 use super::InstallerOverrides;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
     #[error(transparent)]
-    Url(#[from] url::ParseError),
+    Url(#[from] winget_types::url::HttpUrlError),
     #[error("{0}")]
     Overrides(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
 pub struct Url {
-    inner: DecodedUrl,
-    original: url::Url,
+    inner: HttpUrl,
+    original: HttpUrl,
     pub overrides: InstallerOverrides,
 }
 
@@ -34,39 +34,34 @@ impl Url {
 
     #[inline]
     #[must_use]
-    pub const fn inner(&self) -> &DecodedUrl {
+    pub const fn inner(&self) -> &HttpUrl {
         &self.inner
     }
 
     #[inline]
-    pub const fn inner_mut(&mut self) -> &mut DecodedUrl {
-        &mut self.inner
-    }
-
-    #[inline]
     #[must_use]
-    pub fn into_inner(self) -> DecodedUrl {
+    pub fn into_inner(self) -> HttpUrl {
         self.inner
     }
 
     #[inline]
     #[must_use]
     pub const fn original_url(&self) -> &url::Url {
-        &self.original
+        self.original.as_url()
     }
 
-    #[inline]
-    pub const fn original_url_mut(&mut self) -> &mut url::Url {
-        &mut self.original
+    pub(crate) fn replace_url(&mut self, url: HttpUrl) {
+        self.original = url.clone();
+        self.inner = url;
     }
 
     pub fn use_original_url(&mut self) {
-        *self.inner = self.original.clone();
+        self.inner = self.original.clone();
     }
 }
 
 impl Deref for Url {
-    type Target = DecodedUrl;
+    type Target = HttpUrl;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
@@ -128,9 +123,10 @@ impl Url {
             entries.retain(|(name, _)| !name.eq_ignore_ascii_case(&key));
             entries.push((key, value));
         }
+        let inner: HttpUrl = url.parse()?;
         Ok(Self {
-            inner: url.parse()?,
-            original: url.parse()?,
+            original: inner.clone(),
+            inner,
             overrides: InstallerOverrides::parse(entries).map_err(ParseError::Overrides)?,
         })
     }
@@ -147,9 +143,9 @@ impl<'de> Deserialize<'de> for Url {
     }
 }
 
-impl From<DecodedUrl> for Url {
-    fn from(url: DecodedUrl) -> Self {
-        let original = (*url).clone();
+impl From<HttpUrl> for Url {
+    fn from(url: HttpUrl) -> Self {
+        let original = url.clone();
         Self {
             inner: url,
             original,
@@ -163,18 +159,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn uses_original_url_as_fallback() {
-        const ENCODED: &str = "https://example.com/OpenSans%5Bwdth%2Cwght%5D.ttf";
-        const DECODED: &str = "https://example.com/OpenSans%5Bwdth,wght%5D.ttf";
-
-        let mut url = ENCODED.parse::<Url>().unwrap();
-
-        assert_eq!(url.original_url().as_str(), ENCODED);
-        assert_eq!(url.inner().as_str(), DECODED);
-
-        url.use_original_url();
-
-        assert_eq!(url.inner().as_str(), ENCODED);
+    fn preserves_encoded_url() {
+        let encoded = "https://example.com/OpenSans%5Bwdth%2Cwght%5D.ttf";
+        let url = encoded.parse::<Url>().unwrap();
+        assert_eq!(url.inner().as_str(), encoded);
+        assert_eq!(url.original_url().as_str(), encoded);
     }
 
     #[test]

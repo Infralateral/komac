@@ -1,7 +1,7 @@
 use winget_types::{
     LanguageTag, PackageIdentifier, PackageVersion,
     installer::{
-        Channel, Command, FileExtension, InstallModes, InstallerReturnCode, PortableCommandAlias,
+        Channel, Command, FileExtension, InstallMode, InstallerReturnCode, PortableCommandAlias,
         Protocol, UpgradeBehavior,
         switches::{CustomSwitch, SilentSwitch, SilentWithProgressSwitch},
     },
@@ -44,7 +44,7 @@ impl_names!(
     FileExtension => "field-file-extension",
     InstallationNotes => "field-installation-notes",
     InstallerReturnCode => "field-installer-return-code",
-    InstallModes => "field-install-modes",
+    InstallMode => "field-install-modes",
     LanguageTag => "field-language-tag",
     License => "field-license",
     LicenseUrl => "field-license-url",

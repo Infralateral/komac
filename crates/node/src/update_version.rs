@@ -229,7 +229,7 @@ pub async fn update_package(
             parse_detected_version(file_version, "file", "FileVersion")?
         }
         VersionSelector::DisplayVersion => parse_detected_version(
-            display_version.map(winget_types::Version::as_str),
+            display_version.map(winget_types::installer::DisplayVersion::as_str),
             "display",
             "DisplayVersion",
         )?,
@@ -261,7 +261,7 @@ pub async fn update_package(
         &possible_installer_files,
         &mut github_values,
         None,
-    );
+    )?;
 
     if let Some(release_notes_url) = release_notes_url {
         manifests.default_locale.release_notes_url = Some(release_notes_url);

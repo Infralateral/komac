@@ -1,19 +1,19 @@
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     mem,
 };
 
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
 use winget_types::{
-    Path,
+    BoundedSet, Path, TooManyItemsError,
     installer::{
         AppsAndFeaturesEntry, Architecture, InstallationMetadata, Installer, InstallerManifest,
-        InstallerType, NestedInstallerFiles, NestedInstallerType, Platform, Switches,
+        InstallerType, NestedInstallerFiles, NestedInstallerType, Switches,
     },
     locale::DefaultLocaleManifest,
-    url::DecodedUrl,
+    url::HttpUrl,
 };
 
 use crate::{
@@ -39,21 +39,21 @@ pub trait InstallerManifestExt {
     /// nested paths for a ZIP shared by multiple entries for the selected architecture.
     fn installer_for_url(
         &self,
-        url: &DecodedUrl,
+        url: &HttpUrl,
         architecture: Option<Architecture>,
     ) -> Option<Installer>;
 
     fn update_installers(
         &mut self,
         new_installers: &[InstallerUpdate],
-        possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
-    ) -> Vec<InstallerOverrides>;
+        possible_installer_files: &HashMap<HttpUrl, Vec<Utf8PathBuf>>,
+    ) -> Result<Vec<InstallerOverrides>, TooManyItemsError>;
 }
 
 impl InstallerManifestExt for InstallerManifest {
     fn installer_for_url(
         &self,
-        url: &DecodedUrl,
+        url: &HttpUrl,
         architecture: Option<Architecture>,
     ) -> Option<Installer> {
         let architecture = architecture.or_else(|| Architecture::from_url(url.as_str()));
@@ -129,9 +129,15 @@ impl InstallerManifestExt for InstallerManifest {
                         &sibling.nested_installer_files
                     }
                 });
-            installer
-                .nested_installer_files
-                .extend(sibling_files.cloned());
+            for file in sibling_files {
+                if installer
+                    .nested_installer_files
+                    .insert(file.clone())
+                    .is_err()
+                {
+                    break;
+                }
+            }
         }
         Some(installer)
     }
@@ -145,8 +151,8 @@ impl InstallerManifestExt for InstallerManifest {
     fn update_installers(
         &mut self,
         new_installers: &[InstallerUpdate],
-        possible_installer_files: &HashMap<DecodedUrl, Vec<Utf8PathBuf>>,
-    ) -> Vec<InstallerOverrides> {
+        possible_installer_files: &HashMap<HttpUrl, Vec<Utf8PathBuf>>,
+    ) -> Result<Vec<InstallerOverrides>, TooManyItemsError> {
         // The previous root release date does not apply to new downloads.
         self.release_date = None;
         let previous_installers = self.inherit_manifest_properties().collect::<Vec<_>>();
@@ -193,12 +199,12 @@ impl InstallerManifestExt for InstallerManifest {
                 (update.resolve(root_scope, root_elevation), overrides)
             }))
             .unzip();
-        self.installers = installers;
+        self.installers = installers.try_into()?;
         self.flatten();
         for (installer, patch) in self.installers.iter_mut().zip(&overrides) {
             patch.apply(installer);
         }
-        overrides
+        Ok(overrides)
     }
 
     fn normalize_with_overrides(
@@ -247,30 +253,26 @@ impl InstallerManifestExt for InstallerManifest {
                 installer.r#type,
                 Some(InstallerType::Msix | InstallerType::Appx)
             ) {
-                installer.platform = Platform::default();
+                installer.platform.clear();
             }
             if is_archive_or_portable(installer) {
                 if installer
                     .product_code
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(|code| registered_product_codes.contains(code))
                 {
                     installer.product_code = None;
                 }
-                installer.apps_and_features_entries =
-                    mem::take(&mut installer.apps_and_features_entries)
-                        .into_inner()
-                        .into_iter()
-                        .filter_map(|entry| {
-                            entry
-                                .product_code
-                                .as_deref()
-                                .filter(|code| !registered_product_codes.contains(*code))
-                                .map(|code| {
-                                    AppsAndFeaturesEntry::builder().product_code(code).build()
-                                })
-                        })
-                        .collect();
+                for entry in &mut installer.apps_and_features_entries {
+                    *entry = AppsAndFeaturesEntry {
+                        product_code: entry
+                            .product_code
+                            .take()
+                            .filter(|code| !registered_product_codes.contains(code.as_str())),
+                        ..Default::default()
+                    };
+                }
+                remove_empty_entries(installer);
             }
         }
 
@@ -294,14 +296,20 @@ impl InstallerManifestExt for InstallerManifest {
             patch.apply(installer);
             // Removing empty entries earlier would shift indexes on the next patch application.
             if patch.contains("AppsAndFeaturesEntries") {
-                let mut entries = mem::take(&mut installer.apps_and_features_entries).into_inner();
-                entries.retain(|entry| !entry.is_empty());
-                installer.apps_and_features_entries = entries.into();
+                remove_empty_entries(installer);
             }
         }
         // Optimization must follow all mutations because it sorts and deduplicates installers.
         self.optimize();
     }
+}
+
+fn remove_empty_entries(installer: &mut Installer) {
+    let mut entries = mem::take(&mut installer.apps_and_features_entries).into_inner();
+    entries.retain(|entry| !entry.is_empty());
+    installer.apps_and_features_entries = entries
+        .try_into()
+        .expect("removing entries cannot exceed the limit");
 }
 
 fn merge_installer(
@@ -318,12 +326,13 @@ fn merge_installer(
         // The same APPX/MSIX bytes can back both a native package and a ZIP entry.
         // Only the artifact fields apply to the ZIP view.
         update = Installer {
-            architecture: update.installer.architecture,
             r#type: Some(InstallerType::Zip),
-            url: update.installer.url,
-            sha_256: update.installer.sha_256,
             release_date: update.installer.release_date,
-            ..Installer::default()
+            ..Installer::new(
+                update.installer.architecture,
+                update.installer.url,
+                update.installer.sha256,
+            )
         }
         .into();
     }
@@ -366,16 +375,15 @@ fn merge_installer(
 }
 
 pub(crate) fn fix_relative_paths(
-    nested_installer_files: BTreeSet<NestedInstallerFiles>,
+    nested_installer_files: BoundedSet<NestedInstallerFiles, 1024>,
     possible_installer_files: &[Utf8PathBuf],
-) -> BTreeSet<NestedInstallerFiles> {
+) -> BoundedSet<NestedInstallerFiles, 1024> {
     if possible_installer_files.is_empty() {
         return nested_installer_files;
     }
 
-    nested_installer_files
-        .into_iter()
-        .filter_map(|nested_installer_file| {
+    BoundedSet::try_from_iter(nested_installer_files.into_iter().filter_map(
+        |nested_installer_file| {
             let relative_path = &nested_installer_file.relative_file_path;
             if possible_installer_files.iter().any(|path| {
                 path.as_str() == relative_path.as_str()
@@ -385,30 +393,25 @@ pub(crate) fn fix_relative_paths(
             } else {
                 possible_installer_files
                     .iter()
-                    .min_by_key(|file_path| {
-                        strsim::levenshtein(
-                            file_path.as_str(),
-                            nested_installer_file.relative_file_path.as_str(),
-                        )
-                    })
-                    .map(|path| NestedInstallerFiles {
-                        relative_file_path: path.as_str().into(),
+                    .filter_map(|path| winget_types::BoundedPath::<512>::new(path.as_str()).ok())
+                    .min_by_key(|path| strsim::levenshtein(path.as_str(), relative_path.as_str()))
+                    .map(|relative_file_path| NestedInstallerFiles {
+                        relative_file_path,
                         ..nested_installer_file
                     })
             }
-        })
-        .collect()
+        },
+    ))
+    .expect("path matching cannot add files")
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{BTreeSet, HashMap},
-        slice::from_ref,
-    };
+    use std::{collections::HashMap, slice::from_ref};
 
     use rstest::rstest;
     use winget_types::{
+        BoundedSet,
         installer::{
             Architecture, Installer, InstallerManifest, InstallerType, NestedInstallerFiles,
             NestedInstallerType, Scope, Switches, UpgradeBehavior,
@@ -419,7 +422,7 @@ mod tests {
     use super::{InstallerManifestExt, fix_relative_paths, merge_installer};
     use crate::{
         analysis::{InstallerUpdate, Optional},
-        manifests::{InstallerOverrides, to_yaml_string},
+        manifests::{EXAMPLE_LOCALE, InstallerOverrides, to_yaml_string},
     };
 
     fn updates(installers: &[Installer]) -> Vec<InstallerUpdate> {
@@ -434,48 +437,55 @@ mod tests {
     fn update_preserves_artifact_variants_and_dependency() {
         let mut manifest = InstallerManifest {
             r#type: Some(InstallerType::Exe),
-            installers: vec![
-                Installer {
-                    architecture: Architecture::X86,
-                    url: "https://example.com/v1/app-installer32.exe"
+            installers: [
+                Installer::new(
+                    Architecture::X86,
+                    "https://example.com/v1/app-installer32.exe"
                         .parse()
                         .unwrap(),
-                    ..Installer::default()
-                },
+                    [0xAB; 32].into(),
+                ),
                 Installer {
-                    architecture: Architecture::X64,
-                    url: "https://example.com/v1/app-no-runtime.exe".parse().unwrap(),
                     dependencies: serde_saphyr::from_str(
                         "PackageDependencies:\n- PackageIdentifier: Example.Runtime",
                     )
                     .unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        Architecture::X64,
+                        "https://example.com/v1/app-no-runtime.exe".parse().unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 },
-            ],
-            ..InstallerManifest::default()
+            ]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let previous = manifest.inherit_manifest_properties().collect::<Vec<_>>();
         let new_installers = previous
             .iter()
             .map(|installer| Installer {
-                architecture: installer.architecture,
                 r#type: Some(if installer.architecture == Architecture::X64 {
                     InstallerType::Portable
                 } else {
                     InstallerType::Exe
                 }),
-                url: installer
-                    .url
-                    .as_str()
-                    .replace("/v1/", "/v2/")
-                    .parse()
-                    .unwrap(),
-                ..Installer::default()
+                ..Installer::new(
+                    installer.architecture,
+                    installer
+                        .url
+                        .as_str()
+                        .replace("/v1/", "/v2/")
+                        .parse()
+                        .unwrap(),
+                    [0xAB; 32].into(),
+                )
             })
             .collect::<Vec<_>>();
 
-        manifest.update_installers(&updates(&new_installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&new_installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         let updated = manifest.inherit_manifest_properties().collect::<Vec<_>>();
         assert_eq!(updated.len(), 2);
@@ -498,19 +508,22 @@ mod tests {
         let mut manifest = InstallerManifest {
             release_date: Some("2026-11-07".parse().unwrap()),
             r#type: Some(InstallerType::Inno),
-            switches: Switches::builder()
-                .custom("/install".parse().unwrap())
-                .build(),
-            installers: vec![Installer {
-                url: "https://example.com/app.exe".parse().unwrap(),
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+            switches: Switches {
+                custom: Some("/install".parse().unwrap()),
+                ..Default::default()
+            },
+            installers: [Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
 
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
         let first = serde_json::to_value(&manifest).unwrap();
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.release_date, Some("2026-11-07".parse().unwrap()));
         assert_eq!(serde_json::to_value(&manifest).unwrap(), first);
@@ -534,16 +547,21 @@ mod tests {
                 .enumerate()
                 .map(|(index, locale)| Installer {
                     locale: locale.map(|locale| locale.parse().unwrap()),
-                    url: format!("https://example.com/app-{index}.exe")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        Architecture::X64,
+                        format!("https://example.com/app-{index}.exe")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 })
-                .collect(),
-            ..InstallerManifest::default()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
 
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.locale, None);
         let locales = manifest
@@ -564,12 +582,6 @@ mod tests {
 
     #[test]
     fn normalization_deduplicates_inherited_and_local_arp_against_final_locale() {
-        let default_locale = DefaultLocaleManifest {
-            package_name: serde_saphyr::from_str("Example").unwrap(),
-            publisher: serde_saphyr::from_str("Example Software").unwrap(),
-            package_version: "2.0".parse().unwrap(),
-            ..DefaultLocaleManifest::default()
-        };
         let entries = |code: &str| {
             serde_saphyr::from_str(&format!("- DisplayName: Example\n  Publisher: Example Software\n  DisplayVersion: '2.0'\n  ProductCode: {code}")).unwrap()
         };
@@ -580,17 +592,22 @@ mod tests {
                 .enumerate()
                 .map(|(index, code)| Installer {
                     r#type: Some(InstallerType::Msi),
-                    url: format!("https://example.com/app-{index}.msi")
-                        .parse()
-                        .unwrap(),
                     apps_and_features_entries: code.map(entries).unwrap_or_default(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        Architecture::X64,
+                        format!("https://example.com/app-{index}.msi")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 })
-                .collect(),
-            ..InstallerManifest::default()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
 
-        manifest.normalize_installers(&default_locale);
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         for (installer, expected_code) in manifest
             .inherit_manifest_properties()
@@ -618,12 +635,16 @@ mod tests {
     ) {
         let manifest = InstallerManifest {
             r#type: root_type,
-            installers: vec![Installer {
+            installers: [Installer {
                 r#type: installer_type,
-                url: "https://example.com/app-1.msix".parse().unwrap(),
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+                ..Installer::new(
+                    Architecture::X64,
+                    "https://example.com/app-1.msix".parse().unwrap(),
+                    [0xAB; 32].into(),
+                )
+            }]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         assert_eq!(
             manifest
@@ -637,26 +658,31 @@ mod tests {
     fn analysis_type_matches_each_download_in_mixed_manifests() {
         let manifest = InstallerManifest {
             r#type: Some(InstallerType::Zip),
-            installers: vec![
+            installers: [
+                Installer::new(
+                    Architecture::X64,
+                    "https://example.com/portable-1.msix".parse().unwrap(),
+                    [0xAB; 32].into(),
+                ),
                 Installer {
-                    architecture: Architecture::X64,
-                    url: "https://example.com/portable-1.msix".parse().unwrap(),
-                    ..Installer::default()
-                },
-                Installer {
-                    architecture: Architecture::X64,
                     r#type: Some(InstallerType::Msix),
-                    url: "https://example.com/setup-1.msix".parse().unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        Architecture::X64,
+                        "https://example.com/setup-1.msix".parse().unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 },
                 Installer {
-                    architecture: Architecture::Arm64,
                     r#type: Some(InstallerType::Msix),
-                    url: "https://example.com/portable-arm64-1.msix".parse().unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        Architecture::Arm64,
+                        "https://example.com/portable-arm64-1.msix".parse().unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 },
-            ],
-            ..InstallerManifest::default()
+            ]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         for (url, architecture, expected) in [
             (
@@ -695,12 +721,13 @@ mod tests {
     ) {
         let manifest = InstallerManifest {
             r#type: Some(InstallerType::Zip),
-            installers: vec![Installer {
-                architecture: Architecture::X64,
-                url: "https://example.com/v1/app-x64.zip".parse().unwrap(),
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+            installers: [Installer::new(
+                Architecture::X64,
+                "https://example.com/v1/app-x64.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let url = format!("https://example.com/v2/{file_name}")
             .parse()
@@ -720,30 +747,35 @@ mod tests {
         let mut manifest = InstallerManifest {
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Portable),
-            nested_installer_files: BTreeSet::from([NestedInstallerFiles {
-                relative_file_path: "app.exe".into(),
+            nested_installer_files: BoundedSet::from([NestedInstallerFiles {
+                relative_file_path: "app.exe".parse().unwrap(),
                 portable_command_alias: None,
             }]),
-            installers: vec![Installer {
-                architecture: Architecture::X64,
-                url: "https://example.com/v1/app-x64.zip".parse().unwrap(),
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+            installers: [Installer::new(
+                Architecture::X64,
+                "https://example.com/v1/app-x64.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let installers =
             [(InstallerType::Zip, "zip"), (msi_type, "msi")].map(|(installer_type, extension)| {
                 Installer {
-                    architecture: Architecture::X64,
                     r#type: Some(installer_type),
-                    url: format!("https://example.com/v2/app-x64.{extension}")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        Architecture::X64,
+                        format!("https://example.com/v2/app-x64.{extension}")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 }
             });
-        manifest.update_installers(&updates(&installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.installers.len(), 2);
         for installer in manifest.inherit_manifest_properties() {
@@ -761,7 +793,8 @@ mod tests {
                         .nested_installer_files
                         .first()
                         .unwrap()
-                        .relative_file_path,
+                        .relative_file_path
+                        .as_str(),
                     "app.exe"
                 );
             }
@@ -774,12 +807,14 @@ mod tests {
         let updates =
             [Architecture::X64, Architecture::Arm64].map(|architecture| InstallerUpdate {
                 installer: Installer {
-                    architecture,
                     r#type: Some(InstallerType::Inno),
-                    url: format!("https://example.com/app-{architecture}.exe")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        architecture,
+                        format!("https://example.com/app-{architecture}.exe")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 },
                 scope: Optional::Unset,
                 overrides: InstallerOverrides::default(),
@@ -788,12 +823,14 @@ mod tests {
         let mut manifest = InstallerManifest {
             scope: Some(Scope::User),
             elevation_requirement: Some(ElevationRequirement::ElevatesSelf),
-            installers: vec![updates[0].installer.clone()],
-            ..InstallerManifest::default()
+            installers: [updates[0].installer.clone()].into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
 
-        manifest.update_installers(&updates, &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates, &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.scope, None);
         assert_eq!(manifest.elevation_requirement, None);
@@ -810,16 +847,17 @@ mod tests {
     fn update_removes_installation_settings_from_portables_after_inheritance() {
         let mut manifest = InstallerManifest {
             scope: Some(Scope::Machine),
-            switches: Switches::builder()
-                .custom("/install".parse().unwrap())
-                .build(),
+            switches: Switches {
+                custom: Some("/install".parse().unwrap()),
+                ..Default::default()
+            },
             upgrade_behavior: Some(UpgradeBehavior::Install),
             elevation_requirement: serde_saphyr::from_str("elevatesSelf").unwrap(),
             installation_metadata: serde_saphyr::from_str(
                 "DefaultInstallLocation: '%ProgramFiles%\\Test'",
             )
             .unwrap(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let expected_switches = manifest.switches.clone();
         let expected_elevation = manifest.elevation_requirement;
@@ -851,13 +889,18 @@ mod tests {
                 r#type: Some(installer_type),
                 nested_installer_type,
                 scope,
-                url: format!("https://example.com/{filename}").parse().unwrap(),
-                ..Installer::default()
+                ..Installer::new(
+                    Architecture::X64,
+                    format!("https://example.com/{filename}").parse().unwrap(),
+                    [0xAB; 32].into(),
+                )
             },
         );
 
-        manifest.update_installers(&updates(&installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.scope, None);
         assert_eq!(manifest.installers.len(), 5);
@@ -884,7 +927,7 @@ mod tests {
     fn update_cleans_inherited_platform_and_zip_registration_metadata() {
         let mut manifest = InstallerManifest {
             platform: serde_saphyr::from_str("[Windows.Desktop]").unwrap(),
-            product_code: Some("shared-product".into()),
+            product_code: Some("shared-product".parse().unwrap()),
             apps_and_features_entries: serde_saphyr::from_str(indoc::indoc! {"
                 - DisplayName: No product code
                 - ProductCode: shared-product
@@ -897,7 +940,7 @@ mod tests {
                   InstallerType: inno
             "})
             .unwrap(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let mut installers = [
             InstallerType::Zip,
@@ -909,9 +952,6 @@ mod tests {
         .into_iter()
         .map(|installer_type| Installer {
             r#type: Some(installer_type),
-            url: format!("https://example.com/app.{installer_type}")
-                .parse()
-                .unwrap(),
             apps_and_features_entries: if matches!(
                 installer_type,
                 InstallerType::Zip | InstallerType::Portable
@@ -921,18 +961,29 @@ mod tests {
                 serde_saphyr::from_str("- ProductCode: shared-arp\n- DisplayName: Native entry")
                     .unwrap()
             },
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                format!("https://example.com/app.{installer_type}")
+                    .parse()
+                    .unwrap(),
+                [0xAB; 32].into(),
+            )
         })
         .collect::<Vec<_>>();
         installers.push(Installer {
             r#type: Some(InstallerType::Zip),
-            url: "https://example.com/unique.zip".parse().unwrap(),
-            product_code: Some("unique-zip-product".into()),
-            ..Installer::default()
+            product_code: Some("unique-zip-product".parse().unwrap()),
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/unique.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         });
 
-        manifest.update_installers(&updates(&installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.installers.len(), 6);
         for installer in manifest.inherit_manifest_properties() {
@@ -980,18 +1031,23 @@ mod tests {
     #[test]
     fn zip_keeps_product_codes_without_a_non_zip_duplicate() {
         let mut manifest = InstallerManifest {
-            product_code: Some("zip-product".into()),
+            product_code: Some("zip-product".parse().unwrap()),
             apps_and_features_entries: serde_saphyr::from_str("- ProductCode: zip-arp").unwrap(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let installer = Installer {
             r#type: Some(InstallerType::Zip),
-            url: "https://example.com/app.zip".parse().unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
 
-        manifest.update_installers(&[installer.into()], &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&[installer.into()], &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.product_code.as_deref(), Some("zip-product"));
         assert_eq!(
@@ -1011,7 +1067,7 @@ mod tests {
         let mut manifest = InstallerManifest {
             package_version: "17.2.10.21".parse().unwrap(),
             r#type: Some(InstallerType::Zip),
-            product_code: Some("LoxoneConfig_is1".into()),
+            product_code: Some("LoxoneConfig_is1".parse().unwrap()),
             apps_and_features_entries: serde_saphyr::from_str(
                 "- DisplayVersion: '17.2'\n  ProductCode: LoxoneConfig_is1",
             )
@@ -1020,17 +1076,22 @@ mod tests {
                 .into_iter()
                 .map(|nested_installer_type| Installer {
                     nested_installer_type: Some(nested_installer_type),
-                    url: format!("https://example.com/{nested_installer_type}.zip")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        Architecture::X64,
+                        format!("https://example.com/{nested_installer_type}.zip")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 })
-                .collect(),
-            ..InstallerManifest::default()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let default_locale = DefaultLocaleManifest {
             package_version: manifest.package_version.clone(),
-            ..DefaultLocaleManifest::default()
+            ..serde_saphyr::from_str(crate::manifests::EXAMPLE_LOCALE_YAML).unwrap()
         };
 
         manifest.normalize_installers(&default_locale);
@@ -1060,43 +1121,52 @@ mod tests {
             (Architecture::X64, "app.msi", "/obsolete-msi"),
         ]
         .map(|(architecture, file_name, custom)| Installer {
-            architecture,
-            url: format!("https://example.com/v1/{file_name}")
-                .parse()
-                .unwrap(),
-            switches: Switches::builder().custom(custom.parse().unwrap()).build(),
-            ..Installer::default()
-        });
-        let new_installers =
-            [Architecture::X64, Architecture::Arm64].map(|architecture| Installer {
+            switches: Switches {
+                custom: Some(custom.parse().unwrap()),
+                ..Default::default()
+            },
+            ..Installer::new(
                 architecture,
-                url: format!("https://example.com/v2/app-{architecture}.exe")
+                format!("https://example.com/v1/{file_name}")
                     .parse()
                     .unwrap(),
-                ..Installer::default()
-            });
+                [0xAB; 32].into(),
+            )
+        });
+        let new_installers = [Architecture::X64, Architecture::Arm64].map(|architecture| {
+            Installer::new(
+                architecture,
+                format!("https://example.com/v2/app-{architecture}.exe")
+                    .parse()
+                    .unwrap(),
+                [0xAB; 32].into(),
+            )
+        });
         let mut manifest = InstallerManifest {
             installers: previous_installers.into(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
 
-        manifest.update_installers(&updates(&new_installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&new_installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.installers.len(), 2);
         for installer in manifest.inherit_manifest_properties() {
             assert!(new_installers.iter().any(|new| new.url == installer.url));
             let expected = if installer.architecture == Architecture::X64 {
-                Switches::builder()
-                    .custom("/retained".parse().unwrap())
-                    .build()
+                Switches {
+                    custom: Some("/retained".parse().unwrap()),
+                    ..Default::default()
+                }
             } else {
                 Switches::default()
             };
             assert_eq!(installer.switches, expected);
         }
 
-        manifest.update_installers(&[], &HashMap::new());
+        manifest.update_installers(&[], &HashMap::new()).unwrap();
         assert!(manifest.installers.is_empty());
     }
 
@@ -1109,29 +1179,34 @@ mod tests {
             release_date: Some("2026-09-15".parse().unwrap()),
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Portable),
-            nested_installer_files: BTreeSet::from([NestedInstallerFiles {
-                relative_file_path: "app.exe".into(),
+            nested_installer_files: BoundedSet::from([NestedInstallerFiles {
+                relative_file_path: "app.exe".parse().unwrap(),
                 portable_command_alias: None,
             }]),
             scope: Some(Scope::Machine),
-            installers: vec![Installer {
-                architecture: Architecture::X64,
-                url: "https://example.com/v1/app.zip".parse().unwrap(),
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+            installers: [Installer::new(
+                Architecture::X64,
+                "https://example.com/v1/app.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let new_installer = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Msi),
-            url: "https://example.com/v2/app.msi".parse().unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/v2/app.msi".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
 
-        manifest.update_installers(&[new_installer.into()], &HashMap::new());
+        manifest
+            .update_installers(&[new_installer.into()], &HashMap::new())
+            .unwrap();
 
         assert_eq!(manifest.installers[0].scope, Some(Scope::Machine));
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.package_identifier.as_str(), "Test.Package");
         assert_eq!(manifest.package_version.to_string(), "2.0");
@@ -1205,7 +1280,7 @@ mod tests {
         let mut value = serde_json::to_value(InstallerManifest {
             package_identifier: "Test.Package".parse().unwrap(),
             package_version: "1.0".parse().unwrap(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         })
         .unwrap();
         value
@@ -1213,25 +1288,34 @@ mod tests {
             .unwrap()
             .extend(properties.as_object().unwrap().clone());
         let mut manifest: InstallerManifest = serde::Deserialize::deserialize(&value).unwrap();
-        manifest.installers.push(Installer {
-            architecture: Architecture::X64,
-            r#type: Some(InstallerType::Zip),
-            url: "https://example.com/app-1-x64.zip".parse().unwrap(),
-            ..Installer::default()
-        });
+        manifest
+            .installers
+            .push(Installer {
+                r#type: Some(InstallerType::Zip),
+                ..Installer::new(
+                    Architecture::X64,
+                    "https://example.com/app-1-x64.zip".parse().unwrap(),
+                    [0xAB; 32].into(),
+                )
+            })
+            .unwrap();
         // Cover both a matched installer and a newly added architecture.
         let new_installers =
             [Architecture::X64, Architecture::Arm64].map(|architecture| Installer {
-                architecture,
                 r#type: Some(InstallerType::Zip),
-                url: format!("https://example.com/app-2-{architecture}.zip")
-                    .parse()
-                    .unwrap(),
-                ..Installer::default()
+                ..Installer::new(
+                    architecture,
+                    format!("https://example.com/app-2-{architecture}.zip")
+                        .parse()
+                        .unwrap(),
+                    [0xAB; 32].into(),
+                )
             });
 
-        manifest.update_installers(&updates(&new_installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&new_installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.installers.len(), 2);
         for installer in manifest.inherit_manifest_properties() {
@@ -1245,30 +1329,38 @@ mod tests {
     #[test]
     fn installer_switches_override_root_switches_individually() {
         let manifest = InstallerManifest {
-            switches: Switches::builder()
-                .silent("/root-silent".parse().unwrap())
-                .custom("/root-custom".parse().unwrap())
-                .install_location("/root=<INSTALLPATH>".parse().unwrap())
-                .log("/log=<LOGPATH>".parse().unwrap())
-                .build(),
-            installers: vec![Installer {
-                switches: Switches::builder()
-                    .silent("/installer-silent".parse().unwrap())
-                    .install_location("/installer=<INSTALLPATH>".parse().unwrap())
-                    .build(),
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+            switches: Switches {
+                silent: Some("/root-silent".parse().unwrap()),
+                custom: Some("/root-custom".parse().unwrap()),
+                install_location: Some("/root=<INSTALLPATH>".parse().unwrap()),
+                log: Some("/log=<LOGPATH>".parse().unwrap()),
+                ..Default::default()
+            },
+            installers: [Installer {
+                switches: Switches {
+                    silent: Some("/installer-silent".parse().unwrap()),
+                    install_location: Some("/installer=<INSTALLPATH>".parse().unwrap()),
+                    ..Default::default()
+                },
+                ..Installer::new(
+                    Architecture::X64,
+                    "https://example.com/app.exe".parse().unwrap(),
+                    [0xAB; 32].into(),
+                )
+            }]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let inherited = manifest.inherit_manifest_properties().next().unwrap();
         assert_eq!(
             inherited.switches,
-            Switches::builder()
-                .silent("/installer-silent".parse().unwrap())
-                .custom("/root-custom".parse().unwrap())
-                .install_location("/installer=<INSTALLPATH>".parse().unwrap())
-                .log("/log=<LOGPATH>".parse().unwrap())
-                .build()
+            Switches {
+                silent: Some("/installer-silent".parse().unwrap()),
+                custom: Some("/root-custom".parse().unwrap()),
+                install_location: Some("/installer=<INSTALLPATH>".parse().unwrap()),
+                log: Some("/log=<LOGPATH>".parse().unwrap()),
+                ..Default::default()
+            }
         );
     }
 
@@ -1276,9 +1368,9 @@ mod tests {
     fn mixed_installer_types_preserve_root_properties() {
         let mut manifest = InstallerManifest {
             upgrade_behavior: Some(UpgradeBehavior::Install),
-            file_extensions: BTreeSet::from(["slu".parse().unwrap()]),
+            file_extensions: BoundedSet::from(["slu".parse().unwrap()]),
             release_date: Some("2026-09-15".parse().unwrap()),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let mut new_installers = Vec::new();
         for architecture in [Architecture::X64, Architecture::Arm64] {
@@ -1286,22 +1378,31 @@ mod tests {
                 (InstallerType::Nullsoft, "exe", "2026-09-18"),
                 (InstallerType::Msix, "Msix", "2026-09-19"),
             ] {
-                manifest.installers.push(Installer {
-                    architecture,
-                    r#type: Some(installer_type),
-                    url: format!("https://example.com/Seelen.UI_2.8.5_{architecture}.{extension}")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
-                });
+                manifest
+                    .installers
+                    .push(Installer {
+                        r#type: Some(installer_type),
+                        ..Installer::new(
+                            architecture,
+                            format!(
+                                "https://example.com/Seelen.UI_2.8.5_{architecture}.{extension}"
+                            )
+                            .parse()
+                            .unwrap(),
+                            [0xAB; 32].into(),
+                        )
+                    })
+                    .unwrap();
                 let mut new_installer = Installer {
-                    architecture,
                     r#type: Some(installer_type),
-                    url: format!("https://example.com/Seelen.UI_2.8.6_{architecture}.{extension}")
-                        .parse()
-                        .unwrap(),
                     release_date: Some(release_date.parse().unwrap()),
-                    ..Installer::default()
+                    ..Installer::new(
+                        architecture,
+                        format!("https://example.com/Seelen.UI_2.8.6_{architecture}.{extension}")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 };
                 if installer_type == InstallerType::Msix {
                     new_installer.upgrade_behavior = manifest.upgrade_behavior;
@@ -1313,14 +1414,16 @@ mod tests {
             }
         }
 
-        manifest.update_installers(&updates(&new_installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&new_installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.installers.len(), 4);
         assert_eq!(manifest.upgrade_behavior, Some(UpgradeBehavior::Install));
         assert_eq!(
             manifest.file_extensions,
-            BTreeSet::from(["slu".parse().unwrap()])
+            BoundedSet::from(["slu".parse().unwrap()])
         );
         assert_eq!(manifest.release_date, None);
         for installer in &manifest.installers {
@@ -1337,14 +1440,14 @@ mod tests {
     #[test]
     fn nested_paths_match_windows_separators_on_all_platforms() {
         let nested_file = NestedInstallerFiles {
-            relative_file_path: r"app\bin\app.exe".into(),
+            relative_file_path: r"app\bin\app.exe".parse().unwrap(),
             portable_command_alias: None,
         };
         let candidates = [camino::Utf8PathBuf::from("app/bin/app.exe")];
 
         assert_eq!(
-            fix_relative_paths(BTreeSet::from([nested_file.clone()]), &candidates),
-            BTreeSet::from([nested_file])
+            fix_relative_paths(BoundedSet::from([nested_file.clone()]), &candidates),
+            BoundedSet::from([nested_file])
         );
     }
 
@@ -1361,7 +1464,7 @@ mod tests {
         let detected_minimum = detected_minimum.parse().unwrap();
         let mut manifest = InstallerManifest {
             minimum_os_version: Some(root_minimum),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let mut new_installers = Vec::new();
         for architecture in [Architecture::X64, Architecture::Arm64] {
@@ -1369,34 +1472,43 @@ mod tests {
                 (InstallerType::Zip, "zip"),
                 (InstallerType::Msix, "msixbundle"),
             ] {
-                manifest.installers.push(Installer {
-                    architecture,
-                    r#type: Some(installer_type),
-                    minimum_os_version: if installer_type == InstallerType::Zip {
-                        archive_minimum
-                    } else {
-                        Some(root_minimum)
-                    },
-                    url: format!("https://example.com/NanaBox_1.6.1498.0.{extension}")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
-                });
+                manifest
+                    .installers
+                    .push(Installer {
+                        r#type: Some(installer_type),
+                        minimum_os_version: if installer_type == InstallerType::Zip {
+                            archive_minimum
+                        } else {
+                            Some(root_minimum)
+                        },
+                        ..Installer::new(
+                            architecture,
+                            format!("https://example.com/NanaBox_1.6.1498.0.{extension}")
+                                .parse()
+                                .unwrap(),
+                            [0xAB; 32].into(),
+                        )
+                    })
+                    .unwrap();
                 new_installers.push(Installer {
-                    architecture,
                     r#type: Some(installer_type),
                     minimum_os_version: (installer_type == InstallerType::Msix)
                         .then_some(detected_minimum),
-                    url: format!("https://example.com/NanaBox_1.7.1633.0.{extension}")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
+                    ..Installer::new(
+                        architecture,
+                        format!("https://example.com/NanaBox_1.7.1633.0.{extension}")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 });
             }
         }
 
-        manifest.update_installers(&updates(&new_installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&new_installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.installers.len(), 4);
         let archive_minimum = archive_minimum.unwrap_or(root_minimum);
@@ -1427,20 +1539,28 @@ mod tests {
                 nested_installer_type: Some(NestedInstallerType::Inno),
                 scope: Some(Scope::User),
                 upgrade_behavior: Some(UpgradeBehavior::UninstallPrevious),
-                file_extensions: BTreeSet::from(["custom".parse().unwrap()]),
-                ..Installer::default()
+                file_extensions: BoundedSet::from(["custom".parse().unwrap()]),
+                ..Installer::new(
+                    Architecture::X64,
+                    "https://example.com/app.exe".parse().unwrap(),
+                    [0xAB; 32].into(),
+                )
             }
         } else {
-            Installer::default()
+            Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let manifest = InstallerManifest {
             r#type: Some(InstallerType::Nullsoft),
             nested_installer_type: Some(NestedInstallerType::Portable),
             scope: Some(Scope::Machine),
             upgrade_behavior: Some(UpgradeBehavior::Install),
-            file_extensions: BTreeSet::from(["slu".parse().unwrap()]),
-            installers: vec![installer.clone()],
-            ..InstallerManifest::default()
+            file_extensions: BoundedSet::from(["slu".parse().unwrap()]),
+            installers: [installer.clone()].into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let expected = if overrides {
             installer
@@ -1451,7 +1571,11 @@ mod tests {
                 scope: manifest.scope,
                 upgrade_behavior: manifest.upgrade_behavior,
                 file_extensions: manifest.file_extensions.clone(),
-                ..Installer::default()
+                ..Installer::new(
+                    Architecture::X64,
+                    "https://example.com/app.exe".parse().unwrap(),
+                    [0xAB; 32].into(),
+                )
             }
         };
 
@@ -1465,22 +1589,26 @@ mod tests {
     fn shared_url_preserves_manifest_architectures() {
         let mut manifest = InstallerManifest {
             installers: [Architecture::X86, Architecture::X64]
-                .map(|architecture| Installer {
-                    architecture,
-                    url: "https://example.com/app-1.exe".parse().unwrap(),
-                    ..Installer::default()
+                .map(|architecture| {
+                    Installer::new(
+                        architecture,
+                        "https://example.com/app-1.exe".parse().unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 })
                 .into(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        let new_installer = Installer {
-            architecture: Architecture::X86,
-            url: "https://example.com/app-2.exe".parse().unwrap(),
-            ..Installer::default()
-        };
+        let new_installer = Installer::new(
+            Architecture::X86,
+            "https://example.com/app-2.exe".parse().unwrap(),
+            [0xAB; 32].into(),
+        );
 
-        manifest.update_installers(&updates(from_ref(&new_installer)), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(from_ref(&new_installer)), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.installers.len(), 2);
         assert_eq!(manifest.installers[0].architecture, Architecture::X86);
@@ -1495,24 +1623,27 @@ mod tests {
 
     #[test]
     fn update_keeps_installers_without_previous_matches() {
-        let previous_installer = Installer {
-            architecture: Architecture::X64,
-            url: "https://example.com/app-1-x64.exe".parse().unwrap(),
-            ..Installer::default()
-        };
+        let previous_installer = Installer::new(
+            Architecture::X64,
+            "https://example.com/app-1-x64.exe".parse().unwrap(),
+            [0xAB; 32].into(),
+        );
         let mut manifest = InstallerManifest {
-            installers: vec![previous_installer],
-            ..InstallerManifest::default()
+            installers: [previous_installer].into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        let new_installers =
-            [Architecture::X64, Architecture::Arm64].map(|architecture| Installer {
+        let new_installers = [Architecture::X64, Architecture::Arm64].map(|architecture| {
+            Installer::new(
                 architecture,
-                url: format!("https://example.com/app-2-{architecture}.exe")
+                format!("https://example.com/app-2-{architecture}.exe")
                     .parse()
                     .unwrap(),
-                ..Installer::default()
-            });
-        manifest.update_installers(&updates(&new_installers), &HashMap::new());
+                [0xAB; 32].into(),
+            )
+        });
+        manifest
+            .update_installers(&updates(&new_installers), &HashMap::new())
+            .unwrap();
         let installers = manifest.installers;
 
         assert_eq!(installers.len(), 2);
@@ -1528,27 +1659,32 @@ mod tests {
         let mut manifest = InstallerManifest {
             r#type: Some(InstallerType::Zip),
             nested_installer_type: Some(NestedInstallerType::Portable),
-            nested_installer_files: BTreeSet::from([NestedInstallerFiles {
-                relative_file_path: "app-1/bin/app.exe".into(),
+            nested_installer_files: BoundedSet::from([NestedInstallerFiles {
+                relative_file_path: "app-1/bin/app.exe".parse().unwrap(),
                 portable_command_alias: Some("app".parse().unwrap()),
             }]),
-            installers: vec![Installer {
-                architecture: Architecture::X64,
-                url: "https://example.com/app-1.zip".parse().unwrap(),
-                ..Installer::default()
-            }],
-            ..InstallerManifest::default()
+            installers: [Installer::new(
+                Architecture::X64,
+                "https://example.com/app-1.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let new_installer = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Zip),
-            url: "https://example.com/app-2.zip".parse().unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app-2.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let candidates =
             HashMap::from([(new_installer.url.clone(), vec!["app-2/bin/app.EXE".into()])]);
 
-        manifest.update_installers(&[new_installer.into()], &candidates);
+        manifest
+            .update_installers(&[new_installer.into()], &candidates)
+            .unwrap();
         let installers = manifest.installers;
 
         assert_eq!(installers.len(), 1);
@@ -1558,8 +1694,8 @@ mod tests {
         );
         assert_eq!(
             installers[0].nested_installer_files,
-            BTreeSet::from([NestedInstallerFiles {
-                relative_file_path: "app-2/bin/app.EXE".into(),
+            BoundedSet::from([NestedInstallerFiles {
+                relative_file_path: "app-2/bin/app.EXE".parse().unwrap(),
                 portable_command_alias: Some("app".parse().unwrap()),
             }])
         );
@@ -1596,29 +1732,35 @@ mod tests {
             r#type: Some(InstallerType::Zip),
             nested_installer_type: previous_type,
             installers: [Architecture::X64, Architecture::Arm64]
-                .map(|architecture| Installer {
-                    architecture,
-                    url: format!("https://example.com/app-1-{architecture}.zip")
-                        .parse()
-                        .unwrap(),
-                    ..Installer::default()
+                .map(|architecture| {
+                    Installer::new(
+                        architecture,
+                        format!("https://example.com/app-1-{architecture}.zip")
+                            .parse()
+                            .unwrap(),
+                        [0xAB; 32].into(),
+                    )
                 })
                 .into(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
         let new_installers =
             [Architecture::X64, Architecture::Arm64].map(|architecture| Installer {
-                architecture,
                 r#type: Some(InstallerType::Zip),
                 nested_installer_type: detected_type,
-                url: format!("https://example.com/app-2-{architecture}.zip")
-                    .parse()
-                    .unwrap(),
-                ..Installer::default()
+                ..Installer::new(
+                    architecture,
+                    format!("https://example.com/app-2-{architecture}.zip")
+                        .parse()
+                        .unwrap(),
+                    [0xAB; 32].into(),
+                )
             });
 
-        manifest.update_installers(&updates(&new_installers), &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&updates(&new_installers), &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.r#type, Some(InstallerType::Zip));
         assert_eq!(manifest.nested_installer_type, expected_type);
@@ -1640,28 +1782,36 @@ mod tests {
 
         let previous_installers = [(Scope::User, "/CURRENTUSER"), (Scope::Machine, "/ALLUSERS")]
             .map(|(scope, custom)| Installer {
-                architecture: Architecture::X64,
                 r#type: Some(InstallerType::Nullsoft),
                 scope: Some(scope),
-                url: "https://example.com/streamlink-8.6.0.exe".parse().unwrap(),
-                switches: Switches::builder().custom(custom.parse().unwrap()).build(),
-                ..Installer::default()
+                switches: Switches {
+                    custom: Some(custom.parse().unwrap()),
+                    ..Default::default()
+                },
+                ..Installer::new(
+                    Architecture::X64,
+                    "https://example.com/streamlink-8.6.0.exe".parse().unwrap(),
+                    [0xAB; 32].into(),
+                )
             });
         // Analysis observes the executable's default scope without the manifest's switches.
         let new_installer = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Nullsoft),
             scope: Some(Scope::Machine),
-            url: INSTALLER_URL.parse().unwrap(),
-            sha_256: serde_saphyr::from_str(INSTALLER_SHA_256).unwrap(),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                INSTALLER_URL.parse().unwrap(),
+                serde_saphyr::from_str(INSTALLER_SHA_256).unwrap(),
+            )
         };
         let mut manifest = InstallerManifest {
             installers: previous_installers.into(),
-            ..InstallerManifest::default()
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
-        manifest.update_installers(&[new_installer.into()], &HashMap::new());
-        manifest.normalize_installers(&DefaultLocaleManifest::default());
+        manifest
+            .update_installers(&[new_installer.into()], &HashMap::new())
+            .unwrap();
+        manifest.normalize_installers(&EXAMPLE_LOCALE);
 
         assert_eq!(manifest.scope, None);
         assert_eq!(
@@ -1697,11 +1847,19 @@ mod tests {
     ) {
         let previous_installer = Installer {
             scope: previous_scope,
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         let new_installer = Installer {
             scope: detected_scope,
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.exe".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
         assert_eq!(
             merge_installer(previous_installer, new_installer.into(), duplicate_url).scope,

@@ -14,15 +14,14 @@ use winget_types::{
     icu_locale::langid,
     installer::{
         AppsAndFeaturesEntries, AppsAndFeaturesEntry, Architecture, InstallationMetadata,
-        Installer, InstallerType, Scope, Switches,
+        InstallerType, PartialInstaller, Scope, Switches,
     },
 };
 
 use super::ReadSeek;
 use crate::{
     analysis::{
-        InstallerExt, InstallerUpdate, Installers, Optional,
-        installers::msi::directory_table::DirectoryTable,
+        InstallerAnalysis, Installers, Optional, installers::msi::directory_table::DirectoryTable,
     },
     traits::{AsciiExt, path::NormalizePath},
 };
@@ -239,7 +238,10 @@ impl Msi {
             .and_then(|install_dir| {
                 format!(r#"{install_dir}="<INSTALLPATH>""#)
                     .parse()
-                    .map(|switch| Switches::builder().install_location(switch).build())
+                    .map(|switch| Switches {
+                        install_location: Some(switch),
+                        ..Default::default()
+                    })
                     .ok()
             })
             .unwrap_or_default()
@@ -264,44 +266,45 @@ impl Msi {
 }
 
 impl Installers for Msi {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         let product_code = self.product_code();
         let product_name = self.product_name();
         let manufacturer = self.manufacturer();
         let product_version = self.product_version();
         let upgrade_code = self.upgrade_code();
 
-        let installer = Installer {
+        let installer = PartialInstaller {
             locale: self.product_language(),
-            architecture: self.architecture,
+            architecture: Some(self.architecture),
             r#type: Some(if self.is_wix() {
                 InstallerType::Wix
             } else {
                 InstallerType::Msi
             }),
             switches: self.install_location_switches(),
-            product_code: product_code.map(str::to_owned),
+            product_code: product_code.and_then(|value| value.parse().ok()),
             apps_and_features_entries: if product_name.is_some()
                 || manufacturer.is_some()
                 || product_version.is_some()
                 || upgrade_code.is_some()
             {
-                AppsAndFeaturesEntry::builder()
-                    .maybe_display_name(product_name)
-                    .maybe_publisher(manufacturer)
-                    .maybe_display_version(product_version)
-                    .maybe_product_code(product_code)
-                    .maybe_upgrade_code(upgrade_code)
-                    .build()
-                    .into()
+                AppsAndFeaturesEntry {
+                    display_name: product_name.and_then(|value| value.parse().ok()),
+                    publisher: manufacturer.and_then(|value| value.parse().ok()),
+                    display_version: product_version.and_then(|value| value.parse().ok()),
+                    product_code: product_code.and_then(|value| value.parse().ok()),
+                    upgrade_code: upgrade_code.and_then(|value| value.parse().ok()),
+                    ..Default::default()
+                }
+                .into()
             } else {
                 AppsAndFeaturesEntries::new()
             },
             installation_metadata: InstallationMetadata::new_install_location(
                 self.find_install_directory()
-                    .map(|path| winget_types::PathBuf::from(path.as_str())),
+                    .and_then(|path| path.as_str().parse().ok()),
             ),
-            ..Installer::default()
+            ..Default::default()
         };
 
         let scope = match self.find_scope() {
@@ -309,6 +312,6 @@ impl Installers for Msi {
             Some(Scope::User) => Optional::Unset,
             scope => scope.into(),
         };
-        vec![installer.update(scope, None)]
+        vec![InstallerAnalysis::new(installer, scope, None)]
     }
 }

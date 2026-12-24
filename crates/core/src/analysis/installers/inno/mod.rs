@@ -4,13 +4,13 @@ use inno::{
 };
 use msi::LanguageId as CodePageLanguage;
 use winget_types::{
-    LanguageTag, Sha256String,
+    LanguageTag,
+    enumset::EnumSet,
     installer::{
         AppsAndFeaturesEntries, AppsAndFeaturesEntry, Architecture as WingetArchitecture,
-        ElevationRequirement, InstallationMetadata, Installer, InstallerType, Scope, Switches,
-        UnsupportedOSArchitecture, switches::CustomSwitch,
+        ElevationRequirement, InstallationMetadata, InstallerType, PartialInstaller, Scope,
+        Switches, UnsupportedOsArchitecture, switches::CustomSwitch,
     },
-    url::DecodedUrl,
 };
 
 use super::utils::{
@@ -18,12 +18,12 @@ use super::utils::{
     RELATIVE_PROGRAM_DATA, RELATIVE_PROGRAM_FILES_32, RELATIVE_PROGRAM_FILES_64,
     RELATIVE_SYSTEM_DRIVE, RELATIVE_SYSTEM_ROOT, RELATIVE_WINDOWS_DIR,
 };
-use crate::analysis::{InstallerExt, InstallerUpdate, Installers, Optional};
+use crate::analysis::{InstallerAnalysis, Installers, Optional};
 
 const CODE: &str = "{code:";
 
 impl Installers for InnoInner {
-    fn installers(&self) -> Vec<InstallerUpdate> {
+    fn installers(&self) -> Vec<InstallerAnalysis> {
         let scope = self.header().privileges_required().to_scope();
 
         let install_dir = scope.and_then(|scope| {
@@ -77,39 +77,40 @@ impl Installers for InnoInner {
             .app_version()
             .filter(|version| !version.starts_with(CODE));
 
-        let mut installer = Installer {
+        let mut installer = PartialInstaller {
             locale: self.primary_language().and_then(|language_entry| {
                 CodePageLanguage::from_id(u16::try_from(language_entry.id()).ok()?)
                     .tag()
                     .parse::<LanguageTag>()
                     .ok()
             }),
-            architecture: WingetArchitecture::from_inno(self.header().architectures_allowed()),
+            architecture: Some(WingetArchitecture::from_inno(
+                self.header().architectures_allowed(),
+            )),
             r#type: Some(InstallerType::Inno),
-            url: DecodedUrl::default(),
-            sha_256: Sha256String::default(),
-            unsupported_os_architectures: UnsupportedOSArchitecture::from_inno(
+            unsupported_os_architectures: EnumSet::from_inno(
                 self.header().architectures_disallowed(),
             ),
             apps_and_features_entries: if [display_name, publisher, display_version]
                 .iter()
                 .any(Option::is_some)
             {
-                AppsAndFeaturesEntry::builder()
-                    .maybe_display_name(display_name)
-                    .maybe_publisher(publisher)
-                    .maybe_display_version(display_version)
-                    .maybe_product_code(product_code.clone())
-                    .build()
-                    .into()
+                AppsAndFeaturesEntry {
+                    display_name: display_name.and_then(|value| value.parse().ok()),
+                    publisher: publisher.and_then(|value| value.parse().ok()),
+                    display_version: display_version.and_then(|value| value.parse().ok()),
+                    product_code: product_code.as_deref().and_then(|value| value.parse().ok()),
+                    ..Default::default()
+                }
+                .into()
             } else {
                 AppsAndFeaturesEntries::new()
             },
-            product_code,
+            product_code: product_code.and_then(|v| v.parse().ok()),
             installation_metadata: InstallationMetadata::new_install_location(
-                install_dir.map(winget_types::PathBuf::from),
+                install_dir.and_then(|dir| dir.parse().ok()),
             ),
-            ..Installer::default()
+            ..Default::default()
         };
 
         let overrides = self.header().privileges_required_overrides_allowed();
@@ -118,31 +119,49 @@ impl Installers for InnoInner {
             .privileges_required()
             .to_elevation_requirement(overrides);
         let Some(scope) = scope else {
-            return vec![installer.update(Optional::Unset, elevation_requirement)];
+            return vec![InstallerAnalysis::new(
+                installer,
+                Optional::Unset,
+                elevation_requirement,
+            )];
         };
         if overrides.is_empty() {
-            vec![installer.update(scope, elevation_requirement)]
+            vec![InstallerAnalysis::new(
+                installer,
+                scope,
+                elevation_requirement,
+            )]
         } else {
             let has_scope_switch = overrides.contains(PrivilegesRequiredOverrides::COMMAND_LINE);
 
             let override_scope = match scope {
                 Scope::Machine => Scope::User,
                 Scope::User => Scope::Machine,
+                _ => {
+                    return vec![InstallerAnalysis::new(
+                        installer,
+                        scope,
+                        elevation_requirement,
+                    )];
+                }
             };
 
             let (override_switch, default_switch) = match override_scope {
                 Scope::Machine => (CustomSwitch::all_users(), CustomSwitch::current_user()),
                 Scope::User => (CustomSwitch::current_user(), CustomSwitch::all_users()),
+                _ => unreachable!(),
             };
 
-            installer.switches = Switches::builder()
-                .maybe_custom(has_scope_switch.then_some(default_switch))
-                .build();
+            installer.switches = Switches {
+                custom: has_scope_switch.then_some(default_switch),
+                ..Default::default()
+            };
 
-            let override_installer = Installer {
-                switches: Switches::builder()
-                    .maybe_custom(has_scope_switch.then_some(override_switch))
-                    .build(),
+            let override_installer = PartialInstaller {
+                switches: Switches {
+                    custom: has_scope_switch.then_some(override_switch),
+                    ..Default::default()
+                },
                 installation_metadata: InstallationMetadata::new_install_location(
                     self.header()
                         .default_dir_name()
@@ -150,14 +169,14 @@ impl Installers for InnoInner {
                             to_relative_install_dir(install_dir.to_owned(), override_scope)
                         })
                         .filter(|dir| !dir.contains(['{', '}']))
-                        .map(winget_types::PathBuf::from),
+                        .and_then(|dir| dir.parse().ok()),
                 ),
                 ..installer.clone()
             };
 
             vec![
-                installer.update(scope, elevation_requirement),
-                override_installer.update(override_scope, elevation_requirement),
+                InstallerAnalysis::new(installer, scope, elevation_requirement),
+                InstallerAnalysis::new(override_installer, override_scope, elevation_requirement),
             ]
         }
     }
@@ -210,18 +229,22 @@ impl FromInnoArch for WingetArchitecture {
     }
 }
 
-impl FromInnoArch for UnsupportedOSArchitecture {
+impl FromInnoArch for EnumSet<UnsupportedOsArchitecture> {
     fn from_inno(value: InnoArchitecture) -> Self {
         value.iter().fold(
             Self::empty(),
             |unsupported_arch, architecture| match architecture {
                 InnoArchitecture::X64_OS
                 | InnoArchitecture::WIN64
-                | InnoArchitecture::X64_COMPATIBLE => unsupported_arch | Self::X64,
-                InnoArchitecture::ARM64 => unsupported_arch | Self::ARM64,
-                InnoArchitecture::ARM32_COMPATIBLE => unsupported_arch | Self::ARM,
+                | InnoArchitecture::X64_COMPATIBLE => {
+                    unsupported_arch | UnsupportedOsArchitecture::X64
+                }
+                InnoArchitecture::ARM64 => unsupported_arch | UnsupportedOsArchitecture::Arm64,
+                InnoArchitecture::ARM32_COMPATIBLE => {
+                    unsupported_arch | UnsupportedOsArchitecture::Arm
+                }
                 InnoArchitecture::X86_OS | InnoArchitecture::X86_COMPATIBLE => {
-                    unsupported_arch | Self::X86
+                    unsupported_arch | UnsupportedOsArchitecture::X86
                 }
                 _ => unsupported_arch,
             },

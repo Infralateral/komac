@@ -19,7 +19,7 @@ use tracing::warn;
 use winget_types::{
     InstallerManifest, PackageIdentifier, PackageVersion,
     installer::{Architecture, Installer, InstallerType, NestedInstallerFiles},
-    url::{DecodedUrl, ReleaseNotesUrl},
+    url::{HttpUrl, ReleaseNotesUrl},
 };
 
 use crate::{
@@ -88,7 +88,7 @@ pub struct UpdateVersion {
         value_hint = clap::ValueHint::Url,
         help = fl!("arg-created-with-url"),
     )]
-    created_with_url: Option<DecodedUrl>,
+    created_with_url: Option<HttpUrl>,
 
     #[arg(
         short,
@@ -213,7 +213,7 @@ impl UpdateVersion {
             &possible_installer_files,
             &mut github_values,
             self.release_notes_url.as_ref(),
-        );
+        )?;
 
         manifests
             .installer
@@ -435,17 +435,19 @@ fn previous_nested_files(
     previous_installer: &Installer,
     previous_manifest: &InstallerManifest,
     possible_installer_files: &[Utf8PathBuf],
-) -> BTreeSet<NestedInstallerFiles> {
+) -> winget_types::BoundedSet<NestedInstallerFiles, 1024> {
     let previous_nested_files = if previous_installer.nested_installer_files.is_empty() {
         &previous_manifest.nested_installer_files
     } else {
         &previous_installer.nested_installer_files
     };
 
-    previous_nested_files
-        .iter()
-        .map(|nested_file| fix_relative_path(nested_file, possible_installer_files))
-        .collect()
+    winget_types::BoundedSet::try_from_iter(
+        previous_nested_files
+            .iter()
+            .map(|nested_file| fix_relative_path(nested_file, possible_installer_files)),
+    )
+    .expect("path matching cannot add files")
 }
 
 /// Points a nested file at the closest matching file in the new zip, as paths often contain the
@@ -462,10 +464,11 @@ fn fix_relative_path(
     possible_installer_files
         .iter()
         .min_by_key(|file_path| levenshtein(file_path.as_str(), relative_file_path.as_str()))
+        .and_then(|path| path.as_str().parse().ok())
         .map_or_else(
             || nested_file.clone(),
-            |file_path| NestedInstallerFiles {
-                relative_file_path: file_path.as_str().into(),
+            |relative_file_path| NestedInstallerFiles {
+                relative_file_path,
                 ..nested_file.clone()
             },
         )
@@ -473,7 +476,6 @@ fn fix_relative_path(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
 
     use camino::Utf8PathBuf;
     use rstest::rstest;
@@ -527,21 +529,23 @@ mod tests {
         );
     }
 
-    fn nested_files(paths: &[&str]) -> BTreeSet<NestedInstallerFiles> {
-        paths
-            .iter()
-            .map(|path| NestedInstallerFiles {
-                relative_file_path: (*path).into(),
-                portable_command_alias: None,
-            })
-            .collect()
+    fn nested_files(paths: &[&str]) -> winget_types::BoundedSet<NestedInstallerFiles, 1024> {
+        winget_types::BoundedSet::try_from_iter(
+            paths
+                .iter()
+                .map(|path| NestedInstallerFiles::new(path.parse().unwrap())),
+        )
+        .unwrap()
     }
 
     fn zip_installer(architecture: Architecture) -> Installer {
         Installer {
-            architecture,
             r#type: Some(InstallerType::Zip),
-            ..Installer::default()
+            ..Installer::new(
+                architecture,
+                "https://example.com/app.zip".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         }
     }
 
@@ -549,7 +553,7 @@ mod tests {
         InstallerManifest {
             r#type: Some(InstallerType::Zip),
             nested_installer_type: InstallerType::Portable.try_into().ok(),
-            installers: vec![
+            installers: [
                 Installer {
                     nested_installer_files: nested_files(&["app-x64/app.exe", "app-x64/cli.exe"]),
                     ..zip_installer(Architecture::X64)
@@ -561,8 +565,9 @@ mod tests {
                     ]),
                     ..zip_installer(Architecture::Arm64)
                 },
-            ],
-            ..InstallerManifest::default()
+            ]
+            .into(),
+            ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         }
     }
 
@@ -593,7 +598,7 @@ mod tests {
     fn carries_over_root_nested_files() {
         let previous = InstallerManifest {
             nested_installer_files: nested_files(&["app.exe", "cli.exe"]),
-            installers: vec![zip_installer(Architecture::X64)],
+            installers: [zip_installer(Architecture::X64)].into(),
             ..previous_manifest()
         };
         let mut installer = zip_installer(Architecture::X64);
@@ -615,7 +620,7 @@ mod tests {
         let previous = InstallerManifest {
             nested_installer_type: InstallerType::Msi.try_into().ok(),
             nested_installer_files: nested_files(&["Setup.msi"]),
-            installers: vec![zip_installer(Architecture::X86)],
+            installers: [zip_installer(Architecture::X86)].into(),
             ..previous_manifest()
         };
         let mut installer = zip_installer(Architecture::Neutral);
@@ -666,9 +671,12 @@ mod tests {
     #[test]
     fn ignores_non_zip_installers() {
         let mut installer = Installer {
-            architecture: Architecture::X64,
             r#type: Some(InstallerType::Wix),
-            ..Installer::default()
+            ..Installer::new(
+                Architecture::X64,
+                "https://example.com/app.msi".parse().unwrap(),
+                [0xAB; 32].into(),
+            )
         };
 
         carry_over_nested_installer(&mut installer, &previous_manifest(), &[]);
@@ -684,12 +692,14 @@ mod tests {
             Utf8PathBuf::from("app_1.1.0/cli.exe"),
         ];
         let nested_file = NestedInstallerFiles {
-            relative_file_path: "app_1.0.0/cli.exe".into(),
+            relative_file_path: "app_1.0.0/cli.exe".parse().unwrap(),
             portable_command_alias: None,
         };
 
         assert_eq!(
-            fix_relative_path(&nested_file, &possible_files).relative_file_path,
+            fix_relative_path(&nested_file, &possible_files)
+                .relative_file_path
+                .as_str(),
             "app_1.1.0/cli.exe"
         );
     }
