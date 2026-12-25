@@ -95,15 +95,15 @@ macro_rules! installer_override_fields {
             "Commands" => commands: Vec<String>,
             "Protocols" => protocols: Vec<String>,
             "FileExtensions" => file_extensions: Vec<String>,
-            "InstallerAbortsTerminal" => aborts_terminal: bool,
-            "InstallLocationRequired" => install_location_required: bool,
-            "RequireExplicitUpgrade" => require_explicit_upgrade: bool,
-            "DisplayInstallWarnings" => display_install_warnings: bool,
             "UnsupportedOSArchitectures" => unsupported_os_architectures: Vec<OSArchitecture>,
             "UnsupportedArguments" => unsupported_arguments: Vec<UnsupportedArgument>,
-            "DownloadCommandProhibited" => download_command_prohibited: bool,
-            "ArchiveBinariesDependOnPath" => archive_binaries_depend_on_path: bool,
             nullable {
+                "InstallerAbortsTerminal" => aborts_terminal: bool,
+                "InstallLocationRequired" => install_location_required: bool,
+                "RequireExplicitUpgrade" => require_explicit_upgrade: bool,
+                "DisplayInstallWarnings" => display_install_warnings: bool,
+                "DownloadCommandProhibited" => download_command_prohibited: bool,
+                "ArchiveBinariesDependOnPath" => archive_binaries_depend_on_path: bool,
                 "InstallerLocale" => locale: String,
                 "MinimumOSVersion" => minimum_os_version: String,
                 "InstallerType" => r#type: InstallerType,
@@ -466,7 +466,7 @@ mod tests {
         update.installer.sha256 = digest;
         update.apply_overrides(&url.overrides);
         let mut manifest = InstallerManifest {
-            require_explicit_upgrade: true,
+            require_explicit_upgrade: Some(true),
             installers: [previous].into(),
             ..InstallerManifest::new("Test.App".parse().unwrap(), "1.0".parse().unwrap())
         };
@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(installer.locale.as_ref().unwrap().to_string(), "fr-FR");
         assert_eq!(installer.sha256, digest);
         assert_eq!(installer.scope, None);
-        assert!(!installer.require_explicit_upgrade);
+        assert_eq!(installer.require_explicit_upgrade, Some(false));
         assert!(installer.commands.is_empty());
         assert_eq!(installer.r#type, Some(InstallerType::Portable));
     }

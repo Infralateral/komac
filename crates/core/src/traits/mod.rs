@@ -316,7 +316,6 @@ impl LocaleExt for LocaleManifest {
         self.release_notes_url = release_notes_url
             .or_else(|| github_values.as_ref()?.release_notes_url())
             .cloned();
-        self.manifest_type = Self::TYPE;
         self.update_manifest_version();
     }
 }
@@ -361,7 +360,6 @@ impl LocaleExt for DefaultLocaleManifest {
         self.release_notes = github_values
             .as_mut()
             .and_then(|values| values.release_notes.take());
-        self.manifest_type = Self::TYPE;
         self.update_manifest_version();
     }
 }

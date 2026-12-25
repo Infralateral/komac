@@ -8,7 +8,7 @@ use indicatif::ProgressBar;
 use owo_colors::OwoColorize;
 use secrecy::SecretString;
 use winget_types::{
-    BoundedSet, LanguageTag, ManifestType, ManifestVersion, PackageIdentifier, PackageVersion,
+    BoundedSet, LanguageTag, ManifestTypeOf, ManifestVersion, PackageIdentifier, PackageVersion,
     locale::{
         Author, Copyright, Description, License, LocaleManifest, PackageName, Publisher,
         ShortDescription, Tag,
@@ -322,7 +322,7 @@ impl NewLocale {
             installation_notes: None,
             documentations: BoundedSet::new(),
             icons: BoundedSet::new(),
-            manifest_type: ManifestType::Locale,
+            manifest_type: ManifestTypeOf::new(),
             manifest_version: ManifestVersion::default(),
         })
     }

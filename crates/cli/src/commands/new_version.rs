@@ -493,7 +493,7 @@ impl NewVersion {
                 .as_mut()
                 .and_then(|input| input.icons.take())
                 .unwrap_or_default(),
-            manifest_type: winget_types::ManifestType::DefaultLocale,
+            manifest_type: winget_types::ManifestTypeOf::new(),
             manifest_version: ManifestVersion::default(),
         };
 
@@ -748,7 +748,7 @@ mod tests {
     use clap::{CommandFactory, Parser};
     use serde_json::json;
     use winget_types::{
-        ManifestType, PackageIdentifier, PackageVersion, VersionManifest,
+        PackageIdentifier, PackageVersion, VersionManifest,
         installer::InstallerManifest,
         locale::{DefaultLocaleManifest, LocaleManifest},
     };
@@ -850,7 +850,6 @@ mod tests {
                 assert_eq!(manifest.package_identifier, identifier);
                 assert_eq!(manifest.package_version, version);
                 assert_eq!(manifest.package_locale.to_string(), locale);
-                assert_eq!(manifest.manifest_type, ManifestType::Locale);
             }
         }
     }

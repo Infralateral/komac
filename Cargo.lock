@@ -7080,7 +7080,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winget-types"
 version = "0.6.0"
-source = "git+https://github.com/UnownPlain/winget-types.git?branch=anthelion#5aa8298eec68bd709b6a7f864fbf2affc488b480"
+source = "git+https://github.com/UnownPlain/winget-types.git?branch=anthelion#0ace69f795c56778844260ebb1a24dfe7ec003f4"
 dependencies = [
  "compact_str 0.10.0",
  "enumset",
