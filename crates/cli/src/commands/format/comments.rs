@@ -118,41 +118,41 @@ fn parse(input: &str) -> Result<(Node, Vec<Comment>)> {
     for event in Parser::new_from_str(input) {
         let (event, span) = event?;
         let value = match event {
-            Event::Comment(text, _) => {
+            Event::Comment { value, .. } => {
                 comments.push(Comment {
                     span,
-                    text: normalize(&text),
+                    text: normalize(&value),
                 });
                 continue;
             }
-            Event::MappingStart(..) => {
+            Event::MappingStart { .. } => {
                 stack.push(Node {
                     span,
                     value: Value::Mapping(Vec::new()),
                 });
                 continue;
             }
-            Event::SequenceStart(..) => {
+            Event::SequenceStart { .. } => {
                 stack.push(Node {
                     span,
                     value: Value::Sequence(Vec::new()),
                 });
                 continue;
             }
-            Event::MappingEnd | Event::SequenceEnd => {
+            Event::MappingEnd { .. } | Event::SequenceEnd { .. } => {
                 let mut node = stack
                     .pop()
                     .ok_or_else(|| eyre!("Missing YAML collection"))?;
                 node.span.end = span.end;
                 node
             }
-            Event::Scalar(value, ..) => Node {
+            Event::Scalar { value, .. } => Node {
                 span,
                 value: Value::Scalar(value.into_owned()),
             },
-            Event::Alias(anchor) => Node {
+            Event::Alias { anchor_id, .. } => Node {
                 span,
-                value: Value::Alias(anchor),
+                value: Value::Alias(anchor_id),
             },
             _ => continue,
         };

@@ -157,12 +157,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arraydeque"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
-
-[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2707,11 +2701,10 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "granit-parser"
-version = "2.0.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da55feca5d1625466bae068f9fd4b87892caeae70c3fe671ddb0f50d41aebf37"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
 dependencies = [
- "arraydeque",
  "smallvec",
 ]
 
@@ -5209,8 +5202,8 @@ dependencies = [
 
 [[package]]
 name = "serde-saphyr"
-version = "2.1.0"
-source = "git+https://github.com/UnownPlain/serde-saphyr.git?branch=anthelion#2495f12c15df41a8375e4d6bfb4280bc93660061"
+version = "3.1.0"
+source = "git+https://github.com/UnownPlain/serde-saphyr.git?branch=anthelion#2ec43565f069288f199b98ba85d4304cc16fb06f"
 dependencies = [
  "annotate-snippets",
  "base64",
@@ -6497,7 +6490,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 [[package]]
 name = "winget-types"
 version = "0.6.0"
-source = "git+https://github.com/UnownPlain/winget-types.git?branch=anthelion#0ace69f795c56778844260ebb1a24dfe7ec003f4"
+source = "git+https://github.com/UnownPlain/winget-types.git?branch=anthelion#ce03f6d1df5dd060254bacf239bfffabf1979e1a"
 dependencies = [
  "compact_str 0.10.0",
  "enumset",

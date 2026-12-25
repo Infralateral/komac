@@ -5,7 +5,7 @@ use napi_derive::napi;
 use serde_json::{Map, Value};
 use serde_saphyr::{
     DefaultMessageFormatter, DuplicateKeyPolicy, MessageFormatter,
-    granit_parser::{ErrorKind, Event, Marker, Parser, ScalarStyle, ScanError, Span},
+    granit_parser::{ErrorKind, Event, Marker, Parser, ScanError, Span},
 };
 
 use super::error::{InvalidArgument, to_napi_error};
@@ -241,14 +241,7 @@ impl<'input> FailsafeParser<'input> {
             let (event, span) =
                 event.map_err(|error| ParseError::from_scan_error(input, &error))?;
 
-            if matches!(
-                &event,
-                Event::Scalar(..)
-                    | Event::SequenceStart(..)
-                    | Event::MappingStart(..)
-                    | Event::Alias(..)
-            ) && collections.len() >= MAX_DEPTH
-            {
+            if event.is_node() && collections.len() >= MAX_DEPTH {
                 return Err(ParseError::at_span(
                     input,
                     format!("YAML nesting exceeds the limit of {MAX_DEPTH}"),
@@ -258,9 +251,11 @@ impl<'input> FailsafeParser<'input> {
             }
 
             match event {
-                Event::StreamStart | Event::StreamEnd | Event::DocumentEnd | Event::Comment(..) => {
-                }
-                Event::DocumentStart(..) if has_document => {
+                Event::StreamStart { .. }
+                | Event::StreamEnd { .. }
+                | Event::DocumentEnd { .. }
+                | Event::Comment { .. } => {}
+                Event::DocumentStart { .. } if has_document => {
                     return Err(ParseError::at_span(
                         input,
                         "source contains multiple YAML documents",
@@ -268,28 +263,33 @@ impl<'input> FailsafeParser<'input> {
                         &span,
                     ));
                 }
-                Event::DocumentStart(..) => has_document = true,
-                Event::Scalar(value, style, anchor, _) => {
+                Event::DocumentStart { .. } => has_document = true,
+                Event::Scalar {
+                    value,
+                    style,
+                    anchor_id,
+                    ..
+                } => {
                     parser.add_nodes(1, &span)?;
-                    let value = if value == "~" && style == ScalarStyle::Plain && span.is_empty() {
+                    let value = if style.is_omitted() {
                         Value::String(String::new())
                     } else {
                         Value::String(value.into_owned())
                     };
-                    parser.store_anchor(anchor, &value, 1);
+                    parser.store_anchor(anchor_id, &value, 1);
                     parser.push_value(value, span, &mut collections, &mut document)?;
                 }
-                Event::SequenceStart(_, anchor, _) => {
+                Event::SequenceStart { anchor_id, .. } => {
                     let first_node = parser.nodes;
                     parser.add_nodes(1, &span)?;
                     collections.push(Collection::Sequence {
                         values: Vec::new(),
-                        anchor,
+                        anchor: anchor_id,
                         span,
                         first_node,
                     });
                 }
-                Event::SequenceEnd => {
+                Event::SequenceEnd { .. } => {
                     let Some(Collection::Sequence {
                         values,
                         anchor,
@@ -308,18 +308,18 @@ impl<'input> FailsafeParser<'input> {
                     parser.store_anchor(anchor, &value, parser.nodes - first_node);
                     parser.push_value(value, span, &mut collections, &mut document)?;
                 }
-                Event::MappingStart(_, anchor, _) => {
+                Event::MappingStart { anchor_id, .. } => {
                     let first_node = parser.nodes;
                     parser.add_nodes(1, &span)?;
                     collections.push(Collection::Mapping {
                         values: Map::new(),
                         key: None,
-                        anchor,
+                        anchor: anchor_id,
                         span,
                         first_node,
                     });
                 }
-                Event::MappingEnd => {
+                Event::MappingEnd { .. } => {
                     let Some(Collection::Mapping {
                         values,
                         anchor,
@@ -339,11 +339,11 @@ impl<'input> FailsafeParser<'input> {
                     parser.store_anchor(anchor, &value, parser.nodes - first_node);
                     parser.push_value(value, span, &mut collections, &mut document)?;
                 }
-                Event::Alias(anchor) => {
-                    let Some((alias, nodes)) = parser.anchors.get(&anchor).cloned() else {
+                Event::Alias { anchor_id, .. } => {
+                    let Some((alias, nodes)) = parser.anchors.get(&anchor_id).cloned() else {
                         return Err(ParseError::at_span(
                             input,
-                            format!("alias refers to unknown anchor {anchor}"),
+                            format!("alias refers to unknown anchor {anchor_id}"),
                             "BAD_ALIAS",
                             &span,
                         ));

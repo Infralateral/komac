@@ -38,16 +38,19 @@ fn write_highlighted(out: &mut impl Write, manifest: &str) -> io::Result<()> {
         }
         let source = &manifest[start..end];
         let style = match event {
-            Event::Comment(..) => Style::new().fg::<SlateGrey>(),
-            Event::Scalar(_, ScalarStyle::Literal | ScalarStyle::Folded, ..) => continue,
-            Event::Scalar(..)
+            Event::Comment { .. } => Style::new().fg::<SlateGrey>(),
+            Event::Scalar {
+                style: ScalarStyle::Literal { .. } | ScalarStyle::Folded { .. },
+                ..
+            } => continue,
+            Event::Scalar { .. }
                 if manifest[end..]
                     .trim_start_matches([' ', '\t'])
                     .starts_with(':') =>
             {
                 Style::new().green()
             }
-            Event::Scalar(..)
+            Event::Scalar { .. }
                 if source
                     .bytes()
                     .all(|b| b.is_ascii_digit() || b.is_ascii_punctuation())
