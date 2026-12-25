@@ -29,8 +29,7 @@ impl Installers for InnoInner {
         let install_dir = scope.and_then(|scope| {
             self.header
                 .default_dir_name()
-                .map(str::to_owned)
-                .map(|install_dir| to_relative_install_dir(install_dir, scope))
+                .map(|install_dir| to_relative_install_dir(install_dir.as_str().to_owned(), scope))
                 .filter(|dir| !dir.contains(['{', '}']))
         });
 
@@ -166,7 +165,7 @@ impl Installers for InnoInner {
                     self.header()
                         .default_dir_name()
                         .map(|install_dir| {
-                            to_relative_install_dir(install_dir.to_owned(), override_scope)
+                            to_relative_install_dir(install_dir.as_str().to_owned(), override_scope)
                         })
                         .filter(|dir| !dir.contains(['{', '}']))
                         .and_then(|dir| dir.parse().ok()),
