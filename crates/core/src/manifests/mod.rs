@@ -233,4 +233,13 @@ mod tests {
         assert_eq!(yaml, format!("Value: '{value}'\n"));
         assert_eq!(serde_saphyr::from_str::<Value>(&yaml).unwrap(), manifest);
     }
+
+    #[test]
+    fn multiline_description_preserves_a_leading_tab() {
+        let manifest = json!({ "Description": "\talpha\nbeta" });
+        let yaml = to_yaml_string(&manifest).unwrap();
+
+        assert_eq!(yaml, "Description: |2-\n  \talpha\n  beta\n");
+        assert_eq!(serde_saphyr::from_str::<Value>(&yaml).unwrap(), manifest);
+    }
 }
