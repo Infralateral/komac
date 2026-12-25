@@ -46,7 +46,7 @@ jiff.workspace = true
 keyring-core = "1.1.0"
 open = "5.4.5"
 owo-colors = "4.4.2"
-ratatui = "0.30.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 ratatui-textarea = { version = "0.9.5", features = ["search"] }
 rand.workspace = true
 reqwest.workspace = true
