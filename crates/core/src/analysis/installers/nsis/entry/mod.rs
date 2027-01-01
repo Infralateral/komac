@@ -748,6 +748,7 @@ impl Entry {
                 {
                     state.files.register(file, position);
                 }
+                state.record_extracted_name(name);
             }
             Self::DeleteFile { filename, flags } => {
                 let filename = state.get_string(filename.get());

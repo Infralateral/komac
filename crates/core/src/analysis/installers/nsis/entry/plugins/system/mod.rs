@@ -463,3 +463,104 @@ mod register_tests {
         assert!(caller.saved_registers.is_empty());
     }
 }
+
+#[cfg(test)]
+mod architecture_tests {
+    use indexmap::indexmap;
+    use rstest::rstest;
+
+    use crate::analysis::installers::nsis::{
+        header::{Compression, Header},
+        state::NsisState,
+        test_installer::TestInstaller,
+    };
+
+    #[rstest]
+    #[case::output_last(r#"Kernel32::SetEnvironmentVariable(t, t)i ("foo", "bar").r0"#)]
+    #[case::output_first(r#"Kernel32::SetEnvironmentVariable(t, t)i.r0 ("foo", "bar")"#)]
+    fn calls_mocked_function_from_the_stack(#[case] call: &str) {
+        let mut installer = TestInstaller::new(Compression::Zlib, false);
+        installer.push("unrelated");
+        installer.push(call);
+        installer.call_plugin("System.dll", "Call");
+
+        let data = installer.header();
+        let header = Header::read_from(&data, false).unwrap();
+        let mut state = NsisState::new(&data, &header, None, &|_| unreachable!(), false).unwrap();
+        state.execute_code_segment(0).unwrap();
+
+        assert_eq!(
+            state.mock_caller.kernel32().environment_variables(),
+            &indexmap! { String::from("foo") => String::from("bar") }
+        );
+        assert_eq!(state.stack.len(), 1);
+    }
+
+    /// `${If} ${RunningX64}` pops the result of the check, but there can be something else on the
+    /// stack, such as an exit code from nsExec that wasn't popped.
+    ///
+    /// - <https://github.com/NSIS-Dev/nsis/blob/v251/Include/x64.nsh#L28>
+    /// - <https://github.com/NSIS-Dev/nsis/blob/v303/Include/x64.nsh#L31>
+    /// - <https://github.com/NSIS-Dev/nsis/blob/v311/Include/x64.nsh#L52>
+    #[rstest]
+    #[case::v2(&["GetCurrentProcess()i.s", "IsWow64Process(is,*i.s)"], false)]
+    #[case::v3(&["GetCurrentProcess()p.s", "IsWow64Process(ps,*i0s)"], false)]
+    #[case::v3_04(&["GetCurrentProcess()p.s", "IsWow64Process2(ps,*i0s,*i)", "IsWow64Process(p-1,*i0s)"], true)]
+    fn windows_is_64_bit(#[case] calls: &[&str], #[case] combines_results: bool) {
+        let mut installer = TestInstaller::new(Compression::Zlib, false);
+        installer.push("0");
+        for (index, call) in calls.iter().enumerate() {
+            if combines_results && index == calls.len() - 1 {
+                installer.push("|");
+            }
+            installer.push(&format!("kernel32::{call}"));
+            installer.call_plugin("System.dll", "Call");
+        }
+        if combines_results {
+            installer.call_plugin("System.dll", "Int64Op");
+        }
+        installer.pop_to_0();
+
+        let data = installer.header();
+        let header = Header::read_from(&data, false).unwrap();
+        let mut state = NsisState::new(&data, &header, None, &|_| unreachable!(), false).unwrap();
+        state.execute_code_segment(0).unwrap();
+
+        assert!(state.variables.get(&0).unwrap().parse_int(10).unwrap() > 0);
+        assert!(
+            state
+                .stack
+                .iter()
+                .map(|value| value.to_string_lossy())
+                .eq(["0"])
+        );
+    }
+
+    /// `${If} ${IsNativeAMD64}` pops the architecture of Windows.
+    ///
+    /// <https://github.com/NSIS-Dev/nsis/blob/v311/Include/x64.nsh#L78>
+    #[test]
+    fn windows_is_x64() {
+        let mut installer = TestInstaller::new(Compression::Zlib, false);
+        installer.push("unrelated");
+        for call in ["GetCurrentProcess()p.s", "IsWow64Process2(ps,*i,*i0s)"] {
+            installer.push(&format!("kernel32::{call}"));
+            installer.call_plugin("System.dll", "Call");
+        }
+
+        let data = installer.header();
+        let header = Header::read_from(&data, false).unwrap();
+        let mut state = NsisState::new(&data, &header, None, &|_| unreachable!(), false).unwrap();
+        state.execute_code_segment(0).unwrap();
+
+        // `IMAGE_FILE_MACHINE_AMD64`
+        assert_eq!(
+            state
+                .stack
+                .iter()
+                .map(|value| value.to_string_lossy())
+                .collect::<Vec<_>>(),
+            ["unrelated", "34404"]
+        );
+    }
+}

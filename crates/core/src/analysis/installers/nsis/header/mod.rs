@@ -264,6 +264,13 @@ impl Header {
             if compressed_header_size == u64::from(first_header.length_of_header()) {
                 is_solid = false;
                 Compression::None
+            } else if signature[record_width - 1] == 0x80
+                && let Some(compression) = is_lzma(&signature[record_width..])
+            {
+                // A 93-byte compressed header starts with 5D 00 00 80. Together with
+                // the LZMA properties this can look like a solid LZMA stream.
+                is_solid = false;
+                compression
             } else if let Some(compression) = detect(&signature) {
                 compression
             } else if signature[record_width - 1] == 0x80 {

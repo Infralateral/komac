@@ -3,15 +3,20 @@ use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
     io::{self, Cursor},
+    iter,
 };
 
+use indexmap::IndexSet;
 use itertools::Either;
 use tracing::{Level, debug, debug_span, level_enabled, subscriber::NoSubscriber};
 use zerocopy::{FromBytes, I32, LE, U16};
 
 use super::{
     Variables,
-    entry::{Entry, EntryError, ExecFlags, plugins::system::MockCaller},
+    entry::{
+        Entry, EntryError, ExecFlags,
+        plugins::{Commands, system::MockCaller},
+    },
 };
 use crate::analysis::installers::nsis::{
     NsisError,
@@ -27,7 +32,7 @@ use crate::analysis::installers::nsis::{
 
 /// The maximum number of entries that can be executed within a single code segment before it is
 /// considered to be an infinite loop.
-const MAX_EXECUTED_ENTRIES: usize = 1 << 20;
+pub(super) const MAX_EXECUTED_ENTRIES: usize = 1 << 20;
 
 /// The number of times an entry is logged within a single code segment before further executions
 /// of it (such as the iterations of a loop) are no longer logged.
@@ -54,7 +59,7 @@ impl CachedString<'_> {
 const MAX_STACK_DEPTH: usize = 1024;
 
 pub struct NsisState<'data> {
-    pub read_file: &'data mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+    pub read_file: &'data dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
     pub str_block: &'data [u8],
     entries: Cow<'data, [Entry]>,
     pub language_table: &'data LanguageTable,
@@ -70,6 +75,10 @@ pub struct NsisState<'data> {
     pub status_up_hack: I32<LE>,
     pub mock_caller: MockCaller,
     pub unmodeled_plugin_called: bool,
+    pub commands: Commands,
+    pub executed_entries: usize,
+    // One instruction can extract the same payload under several variable names.
+    extracted_names: HashMap<usize, IndexSet<NsisString>>,
     version: NsisVersion,
     string_version: NsisVersion,
     string_cache: RefCell<StringCache<'data>>,
@@ -78,12 +87,22 @@ pub struct NsisState<'data> {
     entry_index: usize,
 }
 
+/// A file that a script can extract.
+pub struct ExtractableFile<'a> {
+    pub name: NsisCow<'a>,
+    /// The position of the file's data in the installer.
+    pub position: u64,
+    /// Whether the name could be different, as it depends on a variable and the file wasn't
+    /// extracted.
+    pub is_name_uncertain: bool,
+}
+
 impl<'data> NsisState<'data> {
     pub fn new(
         data: &'data [u8],
         header: &Header,
         manifest: Option<&str>,
-        read_file: &'data mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+        read_file: &'data dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
         is_bi: bool,
     ) -> Result<Self, NsisError> {
         let mut state = Self {
@@ -103,6 +122,9 @@ impl<'data> NsisState<'data> {
             status_up_hack: I32::ZERO,
             mock_caller: MockCaller::new(),
             unmodeled_plugin_called: false,
+            commands: Commands::default(),
+            executed_entries: 0,
+            extracted_names: HashMap::new(),
             version: NsisVersion::default(),
             string_version: NsisVersion::default(),
             string_cache: RefCell::new(HashMap::new()),
@@ -237,6 +259,119 @@ impl<'data> NsisState<'data> {
         }
     }
 
+    /// Returns the bytes of the string at `relative_offset` in the strings block, without
+    /// substituting anything. A negative offset refers to a string in the language table.
+    fn string_bytes(&self, relative_offset: i32) -> Option<&'data [u8]> {
+        let unicode = self.is_unicode();
+
+        // Double the offset if the string is Unicode as each character will be 2 bytes
+        let offset = if relative_offset.is_negative() {
+            // A negative offset means it's a language string from the language table
+            self.language_table
+                .string_offset((relative_offset + 1).unsigned_abs() as usize)?
+                .unsigned_abs() as usize
+        } else {
+            relative_offset.unsigned_abs() as usize
+        } * (usize::from(unicode) + 1);
+
+        let offset_slice = self.str_block.get(offset..)?;
+
+        // Get the index of the null byte at the end of the string
+        let string_end_index = if unicode {
+            let (chunks, _remainder) = offset_slice.as_chunks();
+            chunks
+                .iter()
+                .position(|chunk| chunk == b"\0\0")
+                .map(|index| index * size_of::<u16>())
+        } else {
+            memchr::memchr(0, offset_slice)
+        }
+        // An unterminated Unicode string may end with a dangling byte, so only take whole
+        // UTF-16 code units
+        .unwrap_or(if unicode {
+            offset_slice.len() & !1
+        } else {
+            offset_slice.len()
+        });
+
+        Some(&offset_slice[..string_end_index])
+    }
+
+    /// Records the name that a file was extracted with, as variables in it can change afterwards.
+    pub fn record_extracted_name(&mut self, name: NsisCow) {
+        // A borrowed name doesn't have any variables, so it can be resolved at any time
+        if let NsisCow::Owned(name) = name {
+            self.extracted_names
+                .entry(self.entry_index)
+                .or_default()
+                .insert(name);
+        }
+    }
+
+    /// Returns every file that the script can extract.
+    ///
+    /// This includes files that were deleted afterwards and files in branches that weren't
+    /// executed, such as those for other architectures. A file is returned for each of its names if
+    /// it was extracted repeatedly with different ones.
+    pub fn extractable_files(&self) -> impl Iterator<Item = ExtractableFile<'_>> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry {
+                Entry::ExtractFile { name, position, .. } => Some((
+                    index,
+                    name.get(),
+                    self.file_position_at(index, position.get())
+                        .checked_add(4)?,
+                )),
+                _ => None,
+            })
+            .flat_map(|(index, offset, position)| {
+                let names = self.extracted_names.get(&index);
+                let is_name_uncertain = names.is_none() && self.is_file_name_variable(offset);
+
+                names
+                    .map_or_else(
+                        || Either::Left(iter::once(self.get_string(offset))),
+                        |names| Either::Right(names.iter().map(|name| name.as_nsis_str().into())),
+                    )
+                    .map(move |name| ExtractableFile {
+                        name,
+                        position,
+                        is_name_uncertain,
+                    })
+            })
+    }
+
+    // Park's Unicode fork uses U+E000..U+E003 and 15-bit parameters.
+    fn normalize_code(&self, unit: u16) -> u16 {
+        if self.is_unicode() && self.is_park() && (0xE000..=0xE003).contains(&unit) {
+            unit - 0xE000 + 252
+        } else {
+            unit
+        }
+    }
+
+    /// Returns `true` if the file name in the path at `relative_offset` depends on a variable,
+    /// rather than only the directory.
+    fn is_file_name_variable(&self, relative_offset: i32) -> bool {
+        self.string_bytes(relative_offset).is_some_and(|bytes| {
+            NsisStr::from_bytes(bytes, self.is_unicode())
+                .code_units()
+                .map(|char| match char {
+                    NsisChar::Ansi(char) => u16::from(char),
+                    NsisChar::Wide(char) => char.get(),
+                })
+                .rev()
+                .take_while(|&char| char != u16::from(b'\\') && char != u16::from(b'/'))
+                .any(|char| {
+                    let code = self.normalize_code(char);
+                    NsCode::try_new_with_version(code, self.string_version)
+                        .is_some_and(NsCode::is_var)
+                })
+        })
+    }
+
     /// Resolves the string at `relative_offset` in the strings block, substituting any variables,
     /// shell folders, and language strings it references. A negative offset refers to a string in
     /// the language table. The string is borrowed from the strings block when it needs no
@@ -263,44 +398,9 @@ impl<'data> NsisState<'data> {
         // The strings block starts with a UTF-16 null byte if it is Unicode.
         let unicode = self.str_block.starts_with(b"\0\0");
 
-        // Double the offset if the string is Unicode as each character will be 2 bytes
-        let offset = if relative_offset.is_negative() {
-            // A negative offset means it's a language string from the language table
-            let Some(offset) = self
-                .language_table
-                .string_offset((relative_offset + 1).unsigned_abs() as usize)
-            else {
-                return NsisCow::Borrowed(NsisStr::error());
-            };
-
-            offset.unsigned_abs() as usize
-        } else {
-            relative_offset.unsigned_abs() as usize
-        } * (usize::from(unicode) + 1);
-
-        let Some(offset_slice) = self.str_block.get(offset..) else {
+        let Some(string_bytes) = self.string_bytes(relative_offset) else {
             return NsisCow::Borrowed(NsisStr::error());
         };
-
-        // Get the index of the null byte at the end of the string
-        let string_end_index = if unicode {
-            let (chunks, _remainder) = offset_slice.as_chunks();
-            chunks
-                .iter()
-                .position(|chunk| chunk == b"\0\0")
-                .map(|index| index * size_of::<u16>())
-        } else {
-            memchr::memchr(0, offset_slice)
-        }
-        // An unterminated Unicode string may end with a dangling byte, so only take whole
-        // UTF-16 code units
-        .unwrap_or(if unicode {
-            offset_slice.len() & !1
-        } else {
-            offset_slice.len()
-        });
-
-        let string_bytes = &offset_slice[..string_end_index];
         if unicode && string_bytes.len() % size_of::<u16>() != 0 {
             return NsisCow::Borrowed(NsisStr::error());
         }
@@ -314,18 +414,9 @@ impl<'data> NsisState<'data> {
             Either::Right(string_bytes)
         };
 
-        // Park's Unicode fork uses U+E000..U+E003 and 15-bit parameters.
-        let normalize_code = |unit: u16| {
-            if unicode && self.is_park() && (0xE000..=0xE003).contains(&unit) {
-                unit - 0xE000 + 252
-            } else {
-                unit
-            }
-        };
-
         // Cache the reference, not its value: registers change during execution.
         let reference = match string_chars {
-            Either::Left([code, index]) => Some((normalize_code(code.get()), index.get())),
+            Either::Left([code, index]) => Some((self.normalize_code(code.get()), index.get())),
             Either::Right([code, low, high]) => {
                 Some((u16::from(*code), u16::from_le_bytes([*low, *high])))
             }
@@ -347,7 +438,7 @@ impl<'data> NsisState<'data> {
         let contains_code = match string_chars {
             Either::Left(chars) => chars
                 .iter()
-                .any(|char| NsCode::is_code(normalize_code(char.get()), self.string_version)),
+                .any(|char| NsCode::is_code(self.normalize_code(char.get()), self.string_version)),
             Either::Right(bytes) => bytes
                 .iter()
                 .any(|&char| NsCode::is_code(char, self.string_version)),
@@ -375,7 +466,7 @@ impl<'data> NsisState<'data> {
                 break;
             }
             if let Some(code) =
-                NsCode::try_new_with_version(normalize_code(current), self.string_version)
+                NsCode::try_new_with_version(self.normalize_code(current), self.string_version)
             {
                 let Some(next) = characters.next() else {
                     break;
@@ -422,8 +513,12 @@ impl<'data> NsisState<'data> {
     }
 
     pub fn file_position(&self, encoded: i32) -> u64 {
+        self.file_position_at(self.entry_index, encoded)
+    }
+
+    fn file_position_at(&self, index: usize, encoded: i32) -> u64 {
         self.file_positions
-            .get(self.entry_index)
+            .get(index)
             .copied()
             .flatten()
             .unwrap_or(u64::from(encoded as u32))
@@ -545,6 +640,7 @@ impl<'data> NsisState<'data> {
             if self.stack.len() > MAX_STACK_DEPTH {
                 return Err(EntryError::StackLimit);
             }
+            self.executed_entries += 1;
             total_steps += 1;
             if total_steps > instruction_budget {
                 return Err(EntryError::InfiniteLoop);
@@ -706,8 +802,8 @@ mod tests {
 
     #[test]
     fn cached_register_references_observe_updates_and_removals() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0\0\x03\0\x80\x80\0\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0\0\x03\0\x80\x80\0\0", &[], &read);
         state.variables.insert(0, "42");
         assert_eq!(state.get_string(1), "42");
         assert_eq!(state.get_int(1), 42);
@@ -721,8 +817,8 @@ mod tests {
 
     #[test]
     fn copying_past_the_start_of_a_symbolic_path_terminates_a_backwards_scan() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0$EXEDIR\0-7\0-8\0-2147483648\x001\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0$EXEDIR\0-7\0-8\0-2147483648\x001\0", &[], &read);
         for (offset, expected) in [(9, "$"), (12, ""), (15, "")] {
             Entry::AssignVar {
                 variable: I32::ZERO,
@@ -746,8 +842,8 @@ mod tests {
 
     #[test]
     fn integer_comparison_uses_its_encoded_width_and_signedness() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0-4294967296\0-1\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0-4294967296\0-1\0", &[], &read);
         let entry = |flags| Entry::IntCmp {
             val_1: I32::new(1),
             val_2: I32::new(13),
@@ -763,7 +859,7 @@ mod tests {
     fn state<'a>(
         strings: &'a [u8],
         entries: &'a [Entry],
-        read_file: &'a mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+        read_file: &'a dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
     ) -> NsisState<'a> {
         // One language string referring to offset 1.
         let language_table =
@@ -785,6 +881,9 @@ mod tests {
             status_up_hack: I32::ZERO,
             mock_caller: MockCaller::new(),
             unmodeled_plugin_called: false,
+            commands: Commands::default(),
+            executed_entries: 0,
+            extracted_names: HashMap::new(),
             version: NsisVersion::v3(),
             string_version: NsisVersion::v3(),
             string_cache: RefCell::new(HashMap::new()),
@@ -796,8 +895,8 @@ mod tests {
 
     #[test]
     fn window_queries_replace_stale_values_and_message_boxes_take_the_default_branch() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0AppWindow\0Continue?\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0AppWindow\0Continue?\0", &[], &read);
         state.variables.insert(0, "1");
         state.exec_flags[ExecFlag::Errors] = I32::new(7);
         Entry::FindWindow {
@@ -837,8 +936,8 @@ mod tests {
 
     #[test]
     fn missing_file_reads_clear_stale_metadata_and_signal_errors() {
-        let mut read = |_| Err(io::ErrorKind::NotFound.into());
-        let mut state = state(b"\0missing.txt\08191\0", &[], &mut read);
+        let read = |_| Err(io::ErrorKind::NotFound.into());
+        let mut state = state(b"\0missing.txt\08191\0", &[], &read);
         state.variables.insert(0, "1610612752");
         state.variables.insert(1, "1610612752");
         let bytes: Vec<_> = [55i32, 0, i32::MIN, 3, 1, 0, 0]
@@ -880,8 +979,8 @@ mod tests {
 
     #[test]
     fn registry_reads_replace_or_clear_the_output_register() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0Key\0Version\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0Key\0Version\0", &[], &read);
         state
             .registry
             .insert_value(RegRoot::HKEY_CURRENT_USER, "Key", "Version", "1.2.3");
@@ -917,9 +1016,9 @@ mod tests {
 
     #[test]
     fn account_type_plugins_preserve_saved_registers_on_the_stack() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let strings = b"\0Plugins\\userinfo.DLL\0GetAccountType\0GetOriginalAccountType\0";
-        let mut state = state(strings, &[], &mut read);
+        let mut state = state(strings, &[], &read);
         for function in [22, 37] {
             state.stack = vec!["0".into(), "".into()];
             state.exec_flags[ExecFlag::Errors] = I32::new(1);
@@ -949,10 +1048,10 @@ mod tests {
 
     #[test]
     fn unknown_plugin_leaves_its_result_unmodeled() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let dll = r"Plugins\Unknown.dll";
         let strings = format!("\0{dll}\0Query\0");
-        let mut state = state(strings.as_bytes(), &[], &mut read);
+        let mut state = state(strings.as_bytes(), &[], &read);
         state.stack.push("saved register".into());
         Entry::RegisterDLL {
             dll_file_name: I32::new(1),
@@ -973,9 +1072,9 @@ mod tests {
             (r"Plugins\OtherStdUtils.dll", "ParameterCnt", None),
             (r"Plugins\StdUtils.dll", "parametercnt", None),
         ] {
-            let mut read = |_| Ok(Cursor::new(Vec::new()));
+            let read = |_| Ok(Cursor::new(Vec::new()));
             let strings = format!("\0{dll}\0{export}\0");
-            let mut state = state(strings.as_bytes(), &[], &mut read);
+            let mut state = state(strings.as_bytes(), &[], &read);
             state.stack.push("saved register".into());
             Entry::RegisterDLL {
                 dll_file_name: I32::new(1),
@@ -1005,9 +1104,9 @@ mod tests {
             (r"Plugins\nsProcess.dll", "_KillProcess"),
             (r"Plugins\nsProcess.dll", "_CloseProcess"),
         ] {
-            let mut read = |_| Ok(Cursor::new(Vec::new()));
+            let read = |_| Ok(Cursor::new(Vec::new()));
             let strings = format!("\0{dll}\0{export}\0");
-            let mut state = state(strings.as_bytes(), &[], &mut read);
+            let mut state = state(strings.as_bytes(), &[], &read);
             state.stack = vec!["saved register".into(), "app.exe".into()];
 
             Entry::RegisterDLL {
@@ -1067,8 +1166,8 @@ mod tests {
             let bytes: Vec<_> = values.into_iter().flat_map(i32::to_le_bytes).collect();
             Entry::try_read_from_bytes(&bytes).unwrap()
         });
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(&strings, &entries, &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(&strings, &entries, &read);
         state.variables.insert(0, "0");
         state.variables.insert(3, "");
         state.stack = vec!["sentinel".into(), "26300".into()];
@@ -1090,8 +1189,8 @@ mod tests {
 
     #[test]
     fn decodes_park_variable_parameters() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0\0\x01\xe0\x00\x80\0\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0\0\x01\xe0\x00\x80\0\0", &[], &read);
         state.version = NsisVersion::detect(state.str_block);
         // Two Park code points are needed for automatic detection.
         state.version = NsisVersion::from_manifest("<assembly><description>Nullsoft Install System v2.46.5-Unicode</description></assembly>").unwrap();
@@ -1102,8 +1201,8 @@ mod tests {
 
     #[test]
     fn advertised_version_does_not_replace_observed_string_encoding() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0\0\x03\0\x80\x80\0\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0\0\x03\0\x80\x80\0\0", &[], &read);
         state.version = NsisVersion::new(2, 46);
         state.variables.insert(0, "App");
         assert_eq!(state.get_string(1), "App");
@@ -1111,36 +1210,36 @@ mod tests {
 
     #[test]
     fn handles_truncated_and_unterminated_strings() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        assert_eq!(state(b"", &[], &mut read).get_string(0), "");
-        assert_eq!(state(b"\0tail", &[], &mut read).get_string(1), "tail");
-        assert_eq!(state(b"\0\0t\0", &[], &mut read).get_string(1), "t");
-        assert_eq!(state(b"\0\0t", &[], &mut read).get_string(1), "");
-        assert_eq!(state(b"\0", &[], &mut read).get_string(i32::MAX), "$ERROR");
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        assert_eq!(state(b"", &[], &read).get_string(0), "");
+        assert_eq!(state(b"\0tail", &[], &read).get_string(1), "tail");
+        assert_eq!(state(b"\0\0t\0", &[], &read).get_string(1), "t");
+        assert_eq!(state(b"\0\0t", &[], &read).get_string(1), "");
+        assert_eq!(state(b"\0", &[], &read).get_string(i32::MAX), "$ERROR");
     }
 
     #[test]
     fn bounds_recursive_language_strings() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let state = state(b"\0\0\x01\0\x80\x80\0\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let state = state(b"\0\0\x01\0\x80\x80\0\0", &[], &read);
         assert_eq!(state.get_string(1), "$ERROR");
     }
 
     #[test]
     fn rejects_out_of_bounds_instructions() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let entries = [Entry::Jump {
             address: I32::new(100),
         }];
         assert_eq!(
-            state(b"\0", &entries, &mut read).execute_code_segment(0),
+            state(b"\0", &entries, &read).execute_code_segment(0),
             Err(EntryError::Invalid)
         );
     }
 
     #[test]
     fn file_enumeration_can_repeat_more_times_than_the_script_has_instructions() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let entries = [
             Entry::FindNext {
                 output: I32::ZERO,
@@ -1154,7 +1253,7 @@ mod tests {
             },
             Entry::Return,
         ];
-        let mut state = state(b"\0", &entries, &mut read);
+        let mut state = state(b"\0", &entries, &read);
         state.variables.insert(1, "0");
         state
             .find_handles
@@ -1165,8 +1264,8 @@ mod tests {
 
     #[test]
     fn literal_reads_reject_interpolated_values_even_if_variables_are_populated() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
-        let mut state = state(b"\0Bitwarden\x03\x80\x80\0Bitwarden Inc.\0", &[], &mut read);
+        let read = |_| Ok(Cursor::new(Vec::new()));
+        let mut state = state(b"\0Bitwarden\x03\x80\x80\0Bitwarden Inc.\0", &[], &read);
         state.variables.insert(0, "stale-hash");
         assert_eq!(state.get_string(1), "Bitwardenstale-hash");
         assert_eq!(state.literal_string(1), None);
@@ -1176,7 +1275,7 @@ mod tests {
 
     #[test]
     fn unsupported_download_stops_before_retrying_or_changing_the_stack() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let dll = "Plugins\\INetC.dll";
         let strings = format!("\0{dll}\0get\0");
         let entries = [
@@ -1190,7 +1289,7 @@ mod tests {
                 address: I32::new(1),
             },
         ];
-        let mut state = state(strings.as_bytes(), &entries, &mut read);
+        let mut state = state(strings.as_bytes(), &entries, &read);
         for value in [
             "saved",
             "/END",
@@ -1213,7 +1312,7 @@ mod tests {
 
     #[test]
     fn stack_growing_loops_stop_before_the_instruction_budget() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         // A large script must not give a small leaking loop millions of steps.
         let mut entries = vec![Entry::Return; 4096];
         let raw = [31i32, 1, 0, 0, 0, 0, 0]
@@ -1224,38 +1323,38 @@ mod tests {
         entries[1] = Entry::Jump {
             address: I32::new(1),
         };
-        let mut state = state(b"\0argument\0", &entries, &mut read);
+        let mut state = state(b"\0argument\0", &entries, &read);
         assert_eq!(state.execute_code_segment(0), Err(EntryError::StackLimit));
         assert_eq!(state.stack.len(), MAX_STACK_DEPTH + 1);
     }
 
     #[test]
     fn unconditional_loops_still_exhaust_the_total_instruction_budget() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let entries = [Entry::Jump {
             address: I32::new(1),
         }];
         assert_eq!(
-            state(b"\0", &entries, &mut read).execute_code_segment(0),
+            state(b"\0", &entries, &read).execute_code_segment(0),
             Err(EntryError::InfiniteLoop)
         );
     }
 
     #[test]
     fn bounds_recursive_calls() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let entries = [Entry::Call {
             address: I32::new(1),
         }];
         assert_eq!(
-            state(b"\0", &entries, &mut read).execute_code_segment(0),
+            state(b"\0", &entries, &read).execute_code_segment(0),
             Err(EntryError::InfiniteLoop)
         );
     }
 
     #[test]
     fn empty_and_zero_indirect_branches_fall_through() {
-        let mut read = |_| Ok(Cursor::new(Vec::new()));
+        let read = |_| Ok(Cursor::new(Vec::new()));
         let entries = [
             Entry::Call {
                 address: I32::new(-1),
@@ -1265,7 +1364,7 @@ mod tests {
             },
             Entry::Return,
         ];
-        let mut state = state(b"\0", &entries, &mut read);
+        let mut state = state(b"\0", &entries, &read);
         for value in ["", "0"] {
             state.variables.insert(0, value);
             assert_eq!(state.resolve_address(-1), Ok(0));

@@ -71,7 +71,7 @@ impl Files {
     pub fn bytes(
         &mut self,
         file: NodeId,
-        read: &mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+        read: &dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
     ) -> Option<Vec<u8>> {
         self.load(file, read)?;
         let Content::Bytes(bytes) = self.contents.get(&file)? else {
@@ -93,7 +93,7 @@ impl Files {
     fn load(
         &mut self,
         file: NodeId,
-        read: &mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+        read: &dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
     ) -> Option<()> {
         if let Some(Content::Packed(position)) = self.contents.get(&file) {
             let bytes = read(*position).ok().map(Cursor::into_inner);
@@ -119,7 +119,7 @@ impl Files {
         wide: bool,
         character: bool,
         maximum: usize,
-        read: &mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+        read: &dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
     ) -> Option<String> {
         let entry = self.handles.get(&handle)?;
         if !entry.readable {
@@ -188,7 +188,7 @@ impl Files {
         handle: i32,
         value: &[u8],
         bom: bool,
-        read: &mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+        read: &dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
     ) -> Option<NodeId> {
         let entry = self.handles.get(&handle)?;
         if !entry.writable {
@@ -223,7 +223,7 @@ impl Files {
         handle: i32,
         offset: i32,
         origin: u32,
-        read: &mut dyn FnMut(u64) -> io::Result<Cursor<Vec<u8>>>,
+        read: &dyn Fn(u64) -> io::Result<Cursor<Vec<u8>>>,
     ) -> Option<usize> {
         let entry = self.handles.get(&handle)?;
         let (file, position) = (entry.file, entry.position);
@@ -260,27 +260,27 @@ mod tests {
         let file = arena.new_node(());
         let mut files = Files::default();
         files.register(file, 4);
-        let mut read = |position| {
+        let read = |position| {
             assert_eq!(position, 4);
             Ok(Cursor::new(b"Publisher=Example\r\nVersion=1.2\n".to_vec()))
         };
         let handle = files.open(file, true, false, false).unwrap();
         assert_eq!(
-            files.read(handle, false, false, 8191, &mut read).as_deref(),
+            files.read(handle, false, false, 8191, &read).as_deref(),
             Some("Publisher=Example\r\n")
         );
         assert_eq!(
-            files.read(handle, false, false, 8191, &mut read).as_deref(),
+            files.read(handle, false, false, 8191, &read).as_deref(),
             Some("Version=1.2\n")
         );
-        assert_eq!(files.read(handle, false, false, 8191, &mut read), None);
-        assert_eq!(files.seek(handle, 0, 0, &mut read), Some(0));
+        assert_eq!(files.read(handle, false, false, 8191, &read), None);
+        assert_eq!(files.seek(handle, 0, 0, &read), Some(0));
         assert_eq!(
-            files.read(handle, false, true, 1, &mut read).as_deref(),
+            files.read(handle, false, true, 1, &read).as_deref(),
             Some("80")
         );
         files.close(handle);
-        assert_eq!(files.read(handle, false, false, 8191, &mut read), None);
+        assert_eq!(files.read(handle, false, false, 8191, &read), None);
     }
 
     #[test]
@@ -288,30 +288,30 @@ mod tests {
         let mut arena = Arena::new();
         let file = arena.new_node(());
         let mut files = Files::default();
-        let mut read = |_| Err(io::ErrorKind::NotFound.into());
+        let read = |_| Err(io::ErrorKind::NotFound.into());
         let handle = files.open(file, true, true, true).unwrap();
         let bytes: Vec<_> = "Linköping\r\n第二行"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();
-        assert_eq!(files.write(handle, &bytes, true, &mut read), Some(file));
-        files.seek(handle, 0, 0, &mut read).unwrap();
+        assert_eq!(files.write(handle, &bytes, true, &read), Some(file));
+        files.seek(handle, 0, 0, &read).unwrap();
         assert_eq!(
-            files.read(handle, true, false, 8191, &mut read).as_deref(),
+            files.read(handle, true, false, 8191, &read).as_deref(),
             Some("Linköping\r\n")
         );
         assert_eq!(
-            files.read(handle, true, false, 8191, &mut read).as_deref(),
+            files.read(handle, true, false, 8191, &read).as_deref(),
             Some("第二行")
         );
-        assert_eq!(files.seek(handle, -2, 2, &mut read), Some(bytes.len()));
+        assert_eq!(files.seek(handle, -2, 2, &read), Some(bytes.len()));
         assert_eq!(
-            files.read(handle, true, true, 1, &mut read).as_deref(),
+            files.read(handle, true, true, 1, &read).as_deref(),
             Some("34892")
         );
         let other = files.open(file, true, false, false).unwrap();
         assert_eq!(
-            files.read(other, true, false, 4, &mut read).as_deref(),
+            files.read(other, true, false, 4, &read).as_deref(),
             Some("Link")
         );
     }
@@ -321,18 +321,18 @@ mod tests {
         let mut arena = Arena::new();
         let file = arena.new_node(());
         let mut files = Files::default();
-        let mut read = |_| Err(io::ErrorKind::NotFound.into());
+        let read = |_| Err(io::ErrorKind::NotFound.into());
         let unknown = files.open(file, true, false, false).unwrap();
-        assert_eq!(files.read(unknown, false, false, 10, &mut read), None);
+        assert_eq!(files.read(unknown, false, false, 10, &read), None);
         let handle = files.open(file, true, true, true).unwrap();
-        files.write(handle, b"safe", false, &mut read).unwrap();
-        assert_eq!(files.seek(handle, -1, 0, &mut read), None);
+        files.write(handle, b"safe", false, &read).unwrap();
+        assert_eq!(files.seek(handle, -1, 0, &read), None);
         assert_eq!(
-            files.write(handle, &vec![0; MAX_FILE_BYTES], false, &mut read),
+            files.write(handle, &vec![0; MAX_FILE_BYTES], false, &read),
             None
         );
         assert_eq!(
-            files.bytes(file, &mut read).as_deref(),
+            files.bytes(file, &read).as_deref(),
             Some(b"safe".as_slice())
         );
     }

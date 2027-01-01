@@ -12,7 +12,7 @@ use quick_xml::{Reader, XmlVersion, events::Event};
 use winget_types::{
     BoundedPath, BoundedSet, Sha256String,
     installer::{
-        Capabilities, Capability, FileExtension, InstallationMetadata, InstallerType,
+        Architecture, Capabilities, Capability, FileExtension, InstallationMetadata, InstallerType,
         MinimumOsVersion, PackageFamilyName, PartialInstaller, Platform, RestrictedCapability,
         UpgradeBehavior,
     },
@@ -162,6 +162,10 @@ impl Msix {
             }
         }
 
+        // MSIX packages without executable code may omit ProcessorArchitecture.
+        if manifest.identity.processor_architecture.is_empty() {
+            manifest.identity.processor_architecture = Architecture::Neutral.to_string();
+        }
         Ok(Self {
             appx_manifest,
             package_family_name: PackageFamilyName::new(
@@ -171,6 +175,10 @@ impl Msix {
             signature_sha256,
             manifest,
         })
+    }
+
+    pub(super) fn architecture(&self) -> Option<Architecture> {
+        self.manifest.identity.processor_architecture.parse().ok()
     }
 }
 
@@ -201,7 +209,7 @@ impl Installers for Msix {
                         .map(|target_device_family| target_device_family.min_version)
                         .min()
                 }),
-            architecture: self.manifest.identity.processor_architecture.parse().ok(),
+            architecture: self.architecture(),
             r#type: if is_appx {
                 Some(InstallerType::Appx)
             } else {
@@ -296,4 +304,36 @@ impl TargetDeviceFamily {
 #[derive(Clone, Default)]
 pub struct FileTypeAssociation {
     supported_file_types: BoundedSet<FileExtension, 512>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use rstest::rstest;
+
+    use super::*;
+    use crate::analysis::installers::nsis::test_installer::{msix, msix_without_architecture};
+
+    #[rstest]
+    #[case::x64(msix("x64"), Architecture::X64)]
+    #[case::unspecified(msix_without_architecture(), Architecture::Neutral)]
+    fn reads_architecture(#[case] bytes: Vec<u8>, #[case] expected: Architecture) {
+        let package = Msix::new(Cursor::new(bytes)).unwrap();
+        let installer = package.installers().swap_remove(0).installer;
+        assert_eq!(installer.architecture, Some(expected));
+        let path = get_install_location(
+            "Test",
+            package.package_family_name.publisher_id(),
+            "1.0.0.0",
+            expected.as_str(),
+            "",
+        );
+        assert_eq!(
+            installer.installation_metadata,
+            InstallationMetadata::new_install_location(Some(
+                BoundedPath::new(path.as_str()).unwrap()
+            ))
+        );
+    }
 }

@@ -45,7 +45,7 @@ strsim = "0.11.1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tracing = { version = "0.1.44", features = ["release_max_level_trace"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "fs", "parking_lot", "time"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "fs", "parking_lot", "time"] }
 url = { version = "2.5.9", features = ["serde"] }
 winget-types = { version = "0.6.0", features = ["serde", "std", "jiff", "serde-saphyr"] }
 windows_exe_info = { version = "0.5.3", features = ["manifest"] }

@@ -8,7 +8,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout, LE, TryFromBytes, U32, U64};
 
 use crate::{
     analysis::installers::nsis::{
-        Entry, NsisError, language::table::LanguageTable, section::Section,
+        NsisError, entry::Entry, language::table::LanguageTable, section::Section,
     },
     read::ReadBytesExt,
 };

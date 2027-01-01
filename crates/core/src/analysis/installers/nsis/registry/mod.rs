@@ -70,6 +70,11 @@ impl Registry {
         })
     }
 
+    pub fn display_name(&self) -> Option<&Value> {
+        self.uninstall_entries()
+            .find_map(|(_, _, values)| Self::uninstall_value(values, "DisplayName"))
+    }
+
     pub fn product_code(&self) -> Option<&str> {
         self.uninstall_entries().next().map(|(_, code, _)| code)
     }

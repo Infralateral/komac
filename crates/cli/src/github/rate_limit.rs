@@ -19,7 +19,7 @@ const MAX_PULL_REQUESTS_PER_HOUR: u8 = 150;
 
 /// Minimum delay to not go above 150 pull requests per hour
 const HOURLY_RATE_LIMIT_DELAY: Duration =
-    Duration::from_secs(60 * 60 / MAX_PULL_REQUESTS_PER_HOUR as u64);
+    Duration::from_secs(Duration::from_hours(1).as_secs() / MAX_PULL_REQUESTS_PER_HOUR as u64);
 
 /// GitHub has an undocumented limit of 20 pull requests per minute
 ///
@@ -28,7 +28,7 @@ const MAX_PULL_REQUESTS_PER_MINUTE: u8 = 20;
 
 /// Minimum delay to not go above 20 pull requests per minute
 const PER_MINUTE_RATE_LIMIT_DELAY: Duration =
-    Duration::from_secs(60 / MAX_PULL_REQUESTS_PER_MINUTE as u64);
+    Duration::from_secs(Duration::from_mins(1).as_secs() / MAX_PULL_REQUESTS_PER_MINUTE as u64);
 
 impl RateLimit {
     pub fn new(fast: bool) -> Self {

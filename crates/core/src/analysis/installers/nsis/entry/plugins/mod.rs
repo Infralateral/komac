@@ -1,6 +1,7 @@
 mod access_control;
 mod lang_dll;
 mod log_ex;
+mod ns_exec;
 mod ns_process;
 mod nsis_dl;
 mod std_utils;
@@ -10,6 +11,7 @@ mod user_info;
 
 use std::borrow::Cow;
 
+pub use ns_exec::Commands;
 use tracing::{debug, warn};
 
 use super::{EntryError, NsisState};
@@ -20,6 +22,7 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("AccessControl.dll", access_control::simulate),
     ("LangDLL.dll", lang_dll::simulate),
     ("LogEx.dll", log_ex::simulate),
+    ("nsExec.dll", ns_exec::simulate),
     ("NSISdl.dll", nsis_dl::simulate),
     ("nsProcess.dll", ns_process::simulate),
     ("nsProcessW.dll", ns_process::simulate),
