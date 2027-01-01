@@ -76,6 +76,8 @@ syn = { version = "3.0.10", features = ["full"] }
 vergen-gix = { version = "10.1.0", features = ["emit_and_set", "vcs_info"] }
 
 [dev-dependencies]
+http = "1.5.0"
 indoc = "2.0.8"
 lzma-rust2 = { version = "0.27.0", default-features = false, features = ["encoder"] }
 rstest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

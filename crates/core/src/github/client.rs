@@ -35,7 +35,6 @@ use crate::{
         Repository, github_ref,
         graphql::{
             create_commit::{FileAddition, FileDeletion},
-            create_ref::{CreateRef, CreateRefVariables, Ref as CreateBranchRef},
             get_all_values::{GetAllValues, GetAllValuesGitObject, GetAllValuesVariables, Tree},
             get_branches::{GetBranches, GetBranchesVariables, PullRequest, RefConnection},
             get_directory_content::GetDirectoryContentVariables,
@@ -367,28 +366,6 @@ impl GitHub {
             name: name.to_owned(),
             default_branch_name: default_branch.name,
             default_branch_oid: commits.oid,
-        })
-    }
-
-    pub async fn create_branch(
-        &self,
-        fork_id: &Id,
-        branch_name: &str,
-        oid: GitObjectId,
-    ) -> Result<CreateBranchRef, GitHubError> {
-        let ref_name = format!("refs/heads/{branch_name}");
-        let GraphQlResponse { data, errors } = self
-            .run_graphql_with_retry(&CreateRef::build(
-                CreateRefVariables::builder()
-                    .name(&ref_name)
-                    .oid(oid)
-                    .repository_id(fork_id)
-                    .build(),
-            ))
-            .await?;
-
-        data.and_then(|data| data.create_ref?.ref_).ok_or_else(|| {
-            GitHubError::graphql_errors(eyre!("failed to create branch {branch_name}"), errors)
         })
     }
 

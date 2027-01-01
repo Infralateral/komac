@@ -761,6 +761,7 @@ dependencies = [
  "futures-util",
  "gix",
  "html2text",
+ "http",
  "indexmap",
  "indextree",
  "indoc",
